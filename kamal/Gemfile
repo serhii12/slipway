@@ -1,0 +1,6 @@
+# The deploy, rollback and drill workflows install Kamal from this file and
+# Gemfile.lock only, with BUNDLE_FROZEN, so no run resolves a gem on its own.
+# Update with: bundle lock --update kamal && bundle lock --add-checksums
+source "https://rubygems.org"
+
+gem "kamal", "2.13.0"

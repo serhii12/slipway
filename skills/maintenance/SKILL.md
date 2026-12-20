@@ -1,0 +1,28 @@
+---
+name: maintenance
+description: Plan routine maintenance for a Slipway server and its apps (updates, Kamal upgrade, certificate and secret dates, disk). Use monthly or before an upgrade. Proposes steps and waits for approval before each change.
+allowed-tools: Read Grep Bash(gh run list:*) Bash(kamal app details:*) Bash(kamal proxy details:*) Bash(kamal server exec --help:*)
+---
+
+# Maintenance
+
+Use `curl` for GET requests only. Never pass `-X`, `-d`, `--data`, `-F`, `-T` or `--upload-file`. `curl` is not pre-approved, so the owner approves each call.
+
+First collect facts. Then write a plan. Run no step until the owner approves it.
+
+Facts to collect:
+
+1. Kamal version pinned in the deploy workflow and in each app.
+2. The kamal-proxy version that `kamal proxy details` reports.
+3. The rotate-by dates in `docs/secret-rotation.md` that fall in the next 30 days.
+4. The expiry date of the Cloudflare Origin CA certificate.
+5. The last nightly drift run of the infra workflow and its result.
+6. The last restore drill run per app.
+
+Plan rules:
+
+- One change per step, with the command and how to undo it.
+- After a Kamal upgrade, plan `kamal proxy reboot` once per server.
+- Replace a broken host. Do not repair it. Use `docs/host-replacement.md`.
+
+Stop and ask before any deploy, reboot, restore, payment or data delete.

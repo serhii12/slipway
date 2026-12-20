@@ -1,0 +1,105 @@
+# Kamal config for one app on a Slipway server. Replace every <...> value.
+service: <app>
+image: <owner>/<app>
+
+servers:
+  web:
+    hosts:
+      - prod-1                # tailnet MagicDNS name of the server
+    # Kamal stops a proxied role after 10 s by default, which can cut a graceful drain short.
+    stop_timeout: 30
+    options:
+      memory: 512m
+
+# Tailscale SSH: the tailnet identity is the login, so there is no SSH key.
+# CI joins as tag:ci-<app>, which may log in here as deploy and nowhere else.
+ssh:
+  user: deploy
+
+registry:
+  server: ghcr.io
+  username: <owner>
+  password: [KAMAL_REGISTRY_PASSWORD]
+
+# CI builds and pushes the image. Kamal still needs the target arch.
+builder:
+  arch: amd64
+
+proxy:
+  host: <app>.example.com
+  app_port: 3000
+  # The visitor IP arrives in CF-Connecting-IP.
+  forward_headers: true
+  # Automatic Let's Encrypt works for one server only. An Origin CA certificate
+  # works on any number, and Cloudflare Full (strict) accepts it.
+  ssl:
+    certificate_pem: CLOUDFLARE_ORIGIN_CERT
+    private_key_pem: CLOUDFLARE_ORIGIN_KEY
+  healthcheck:
+    path: /up
+    interval: 1
+    timeout: 5
+
+# Migrations run before /up turns 200, so readiness can take longer than the 30 s default.
+deploy_timeout: 120
+drain_timeout: 30
+
+env:
+  clear:
+    PORT: 3000
+  secret:
+    - DATABASE_URL
+
+# kamal deploy does not boot or update accessories. README, "Adopt Slipway", boots them once.
+accessories:
+  # Service name <app>-db on the kamal network. No port is published.
+  db:
+    image: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    host: prod-1
+    env:
+      clear:
+        POSTGRES_USER: <app_user>
+        POSTGRES_DB: <app_db>
+      secret:
+        - POSTGRES_PASSWORD
+    # Postgres 18 images mount data here. Older majors used /var/lib/postgresql/data.
+    directories:
+      - data:/var/lib/postgresql
+    options:
+      memory: 1g
+
+  backup:
+    # pin-slipway.sh writes the SHA and digest.
+    image: ghcr.io/<owner>/slipway-backup:<sha>
+    host: prod-1
+    env:
+      clear:
+        APP: <app>
+        # This app's own bucket. Its R2 token can reach no other.
+        R2_BUCKET: <project>-prod-backups-<app>
+        # This app's own age key. The private half is in the <app>-drill Infisical project.
+        AGE_RECIPIENT: <age-public-key>
+        # The table and column of your migration tool. The receipt, the drill and
+        # the rollback guard read the newest applied migration there.
+        #   golang-migrate, dbmate, Rails:  schema_migrations      version
+        #   goose:                          goose_db_version       version_id
+        #   Prisma:                         _prisma_migrations     migration_name
+        #   Alembic:                        alembic_version        version_num
+        #   Drizzle: MIGRATIONS_SCHEMA drizzle, __drizzle_migrations, created_at
+        MIGRATIONS_SCHEMA: public
+        MIGRATIONS_TABLE: schema_migrations
+        MIGRATIONS_COLUMN: id
+        RCLONE_CONFIG_R2_TYPE: s3
+        RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+        RCLONE_CONFIG_R2_ENDPOINT: https://<backup-account-id>.r2.cloudflarestorage.com
+        RCLONE_CONFIG_R2_REGION: auto
+        RCLONE_CONFIG_R2_ACL: private
+        RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
+      secret:
+        - DATABASE_URL
+        - RCLONE_CONFIG_R2_ACCESS_KEY_ID
+        - RCLONE_CONFIG_R2_SECRET_ACCESS_KEY
+        - HC_PING_URL
+        - HC_DRILL_URL
+    options:
+      memory: 256m

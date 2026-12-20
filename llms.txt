@@ -1,0 +1,34 @@
+# Slipway
+
+> Slipway is a shared deploy kit for small web apps on one Hetzner server behind Cloudflare. Service repos call its reusable GitHub Actions workflows pinned by commit SHA. It builds an image once per commit, smoke-tests that exact image, deploys it with Kamal over Tailscale SSH with per-app secrets from Infisical through OIDC, proves the public URL serves the SHA, and backs up Postgres nightly to a per-app R2 bucket with a monthly restore drill.
+
+## Docs
+
+- [README](README.md): what the kit does, the values an adopter sets, platform setup and adoption steps
+- [Design](docs/design.md): the reason for each rule, with public sources
+- [Restore](docs/restore.md): restore a production database from an encrypted dump
+- [Host replacement](docs/host-replacement.md): replace a server with tofu apply -replace
+- [Secret rotation](docs/secret-rotation.md): every secret with owner, scope, rotate-by date and procedure
+- [AGENTS.md](AGENTS.md): rules for coding agents that change this repo
+
+## Workflows
+
+- [deploy.yml](.github/workflows/deploy.yml): reusable build, smoke test, push, provenance and SBOM attestation, verify, kamal deploy and public SHA check
+- [rollback.yml](.github/workflows/rollback.yml): reusable guarded kamal rollback
+- [restore-drill.yml](.github/workflows/restore-drill.yml): reusable monthly restore drill
+- [infra.yml](.github/workflows/infra.yml): reusable OpenTofu plan, apply and drift check
+- [backup-image.yml](.github/workflows/backup-image.yml): builds, tests, publishes and attests the backup image
+
+## Code
+
+- [Backup image](images/backup/Dockerfile): pg_dump, age and rclone on the Postgres base image
+- [OpenTofu modules](infra/modules): Hetzner server, tailnet policy, Cloudflare DNS, TLS, WAF and rate limit, R2 backups, GitHub rules
+- [pin-slipway.sh](scripts/pin-slipway.sh): pins a caller repo to one Slipway commit
+- [rollback-guard.sh](scripts/rollback-guard.sh): refuses a rollback across a migration that can break the old code
+- [check-pins.sh](scripts/check-pins.sh): fails when two copies of a pin differ
+- [Kamal lockfile](kamal/Gemfile.lock): the Kamal version and its gems with checksums
+- [Templates](templates): files to copy into a service repo or an infra repo
+
+## Optional
+
+- [Skills](skills): read-only agent skills for preflight, diagnose, release check, restore drill and maintenance

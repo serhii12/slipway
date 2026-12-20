@@ -1,0 +1,60 @@
+#cloud-config
+hostname: ${hostname}
+ssh_pwauth: false
+disable_root: true
+package_update: true
+package_upgrade: true
+packages: [jq, unattended-upgrades]
+
+groups:
+  - docker
+
+users:
+  - name: deploy
+    # Kamal needs only the docker group, which is root-equivalent on this
+    # server. No sudo: a person who needs root logs in as root over
+    # Tailscale SSH in check mode (modules/tailnet).
+    groups: [docker]
+    shell: /bin/bash
+    lock_passwd: true
+    # OpenSSH only, for when Tailscale SSH is off. CI never uses a key.
+    ssh_authorized_keys:
+      - ${operator_key}
+
+write_files:
+  # 00- sorts before 50-cloud-init.conf, and sshd keeps the first value it reads.
+  - path: /etc/ssh/sshd_config.d/00-slipway.conf
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      AllowUsers deploy
+  # Ubuntu installs security updates already, but never reboots, so kernel fixes never load.
+  - path: /etc/apt/apt.conf.d/52slipway-reboot
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+  - path: /etc/docker/daemon.json
+    content: |
+      {"log-driver": "local", "log-opts": {"max-size": "10m", "max-file": "3"}}
+  # Copied into place in runcmd after the signing key exists, so the first apt-get update cannot fail on a missing key.
+  - path: /etc/slipway/docker.sources
+    content: |
+      Types: deb
+      URIs: https://download.docker.com/linux/ubuntu
+      Suites: noble
+      Components: stable
+      Signed-By: /etc/apt/keyrings/docker.asc
+
+runcmd:
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - cp /etc/slipway/docker.sources /etc/apt/sources.list.d/docker.sources
+  - curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+  - curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list
+  - apt-get update
+  - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin tailscale
+  - sshd -t && systemctl reload ssh
+  # --ssh: Tailscale answers port 22 on the tailnet and authorizes each login by the policy's ssh rules.
+  - tailscale up --ssh --auth-key=${ts_auth_key} --hostname=${hostname}

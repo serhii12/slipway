@@ -1,0 +1,10 @@
+{
+  "apps": [
+    {
+      "name": "<app>",
+      "hostname": "<app>.example.com",
+      "server": "prod-1",
+      "repo": "<owner>@<owner_id>/<service-repo>@<repo_id>"
+    }
+  ]
+}

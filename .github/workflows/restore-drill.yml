@@ -1,0 +1,140 @@
+# Reusable monthly restore drill. It restores the newest dump of one app
+# into a throwaway Postgres on the app's server and compares it with the
+# receipt. A backup counts only after this passes.
+name: restore-drill
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: Kamal service name. The backup container is <app>-backup.
+        type: string
+        required: true
+      host:
+        description: Tailnet name of the server that runs the backup container.
+        type: string
+        required: true
+      ssh_user:
+        type: string
+        default: deploy
+      environment:
+        description: Infisical environment slug.
+        type: string
+        default: prod
+      secret_path:
+        description: Infisical folder with AGE_IDENTITY, in the project that INFISICAL_DRILL_PROJECT names.
+        type: string
+        default: /
+      tailscale_tags:
+        description: Empty means tag:ci-<app>.
+        type: string
+        default: ""
+      max_dump_age_hours:
+        description: The drill fails when the newest dump is older than this.
+        type: number
+        default: 26
+      scratch_image:
+        description: Same Postgres major as the app database.
+        type: string
+        default: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: slipway-drill-${{ inputs.app }}-${{ inputs.environment }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      APP: ${{ inputs.app }}
+      HOST: ${{ inputs.host }}
+      SSH_USER: ${{ inputs.ssh_user }}
+    steps:
+      - name: Check the inputs
+        run: |
+          if ! [[ "$APP" =~ ^[a-z][a-z0-9-]{0,39}$ && "$HOST" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ && "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+            echo "::error::app, host or ssh_user has a character that a name cannot have."
+            exit 1
+          fi
+
+      - name: Join the tailnet with GitHub OIDC
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: ${{ inputs.tailscale_tags != '' && inputs.tailscale_tags || format('tag:ci-{0}', inputs.app) }}
+
+      - name: Record the job env before the secrets arrive
+        run: compgen -e | sort >"$RUNNER_TEMP/env-before"
+
+      # A separate identity and project, so a deploy never holds the key
+      # that decrypts every dump, and the drill holds no deploy secret.
+      - name: Fetch the age identity
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ vars.INFISICAL_DRILL_IDENTITY_ID }}
+          project-slug: ${{ vars.INFISICAL_DRILL_PROJECT }}
+          env-slug: ${{ inputs.environment }}
+          secret-path: ${{ inputs.secret_path }}
+          secret-name: AGE_IDENTITY
+
+      # Docker runs on the server over SSH. The identity travels on stdin
+      # into the backup container and never touches the server's disk.
+      - name: Restore the newest dump into a scratch database
+        env:
+          SCRATCH_IMAGE: ${{ inputs.scratch_image }}
+          MAX_DUMP_AGE_HOURS: ${{ inputs.max_dump_age_hours }}
+        run: |
+          install -m 0700 -d ~/.ssh
+          # The tailnet already authenticates the peer, so trusting the
+          # first host key seen over it is safe.
+          ssh-keyscan -T 15 "$HOST" >>~/.ssh/known_hosts
+          export DOCKER_HOST="ssh://$SSH_USER@$HOST"
+
+          # A runner that died mid-drill left these behind.
+          docker ps -aq --filter "label=slipway.drill=$APP" | xargs -r docker rm -f >/dev/null
+          for net in $(docker network ls -q --filter "label=slipway.drill=$APP"); do
+            docker network disconnect -f "$net" "$APP-backup" >/dev/null 2>&1 || true
+            docker network rm "$net" >/dev/null
+          done
+
+          # The restored copy is production data. Only the backup container
+          # joins its network, which has no route out, and the password is new.
+          SCRATCH="drill-$APP-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          cleanup() {
+            docker rm -f "$SCRATCH" >/dev/null 2>&1 || true
+            docker network disconnect -f "$SCRATCH" "$APP-backup" >/dev/null 2>&1 || true
+            docker network rm "$SCRATCH" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker network create --internal --label "slipway.drill=$APP" "$SCRATCH" >/dev/null
+          # If the runner dies before cleanup, timeout stops Postgres (SIGINT is
+          # its fast shutdown) and --rm deletes the container and its volume.
+          docker run -d --rm --name "$SCRATCH" --network "$SCRATCH" --label "slipway.drill=$APP" \
+            -e POSTGRES_PASSWORD="$password" --entrypoint timeout \
+            "$SCRATCH_IMAGE" -s INT -k 60 2700 docker-entrypoint.sh postgres >/dev/null
+          docker network connect "$SCRATCH" "$APP-backup"
+          printf '%s\n' "$AGE_IDENTITY" \
+            | docker exec -i -e SCRATCH="$SCRATCH" -e PGPASSWORD="$password" \
+                -e MAX_DUMP_AGE_HOURS="$MAX_DUMP_AGE_HOURS" "$APP-backup" /drill.sh
+
+      - name: Remove the secrets from the job env
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/env-before" ] || exit 0
+          comm -13 "$RUNNER_TEMP/env-before" <(compgen -e | sort) | while read -r name; do
+            echo "$name=" >>"$GITHUB_ENV"
+          done

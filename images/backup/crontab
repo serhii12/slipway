@@ -1,0 +1,2 @@
+# UTC. supercronic passes the container environment to the job.
+0 3 * * * /backup.sh

@@ -1,0 +1,225 @@
+# Reusable guarded rollback: kamal rollback to an older SHA whose image is
+# still on the server, then prove the public URL serves it. A rollback
+# restores code only, so it refuses to cross a migration that can break the
+# old code (scripts/rollback-guard.sh).
+name: rollback
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        type: string
+        required: true
+      app_dir:
+        type: string
+        default: "."
+      app_url:
+        type: string
+        required: true
+      sha:
+        description: Full commit SHA to roll back to.
+        type: string
+        required: true
+      confirm:
+        description: Must equal the app name. Stops a rollback of the wrong app.
+        type: string
+        required: true
+      migrations_dir:
+        description: Folder of the migrations, relative to app_dir. The rollback refuses when it is missing or empty.
+        type: string
+        required: true
+      contract_marker:
+        description: Extra text that marks a contract migration. Case is ignored.
+        type: string
+        default: "-- contract:"
+      host:
+        description: >-
+          Tailnet name of the server that runs <app>-backup. The rollback reads
+          the live schema version there. Empty means the guard cannot tell
+          which migrations ran.
+        type: string
+        default: ""
+      ssh_user:
+        type: string
+        default: deploy
+      confirm_unapplied_migrations:
+        description: >-
+          True lets the rollback cross migrations that the guard cannot place.
+          Set it only after you checked that none of them ran in production.
+        type: boolean
+        default: false
+      environment:
+        description: Infisical environment slug.
+        type: string
+        default: prod
+      secret_path:
+        type: string
+        default: /
+      tailscale_tags:
+        description: Empty means tag:ci-<app>.
+        type: string
+        default: ""
+      ruby_version:
+        type: string
+        default: "3.4"
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rollback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Same group as deploy, so a rollback never races a deploy of the same
+    # app, and queue: max, so a later deploy never cancels a pending rollback.
+    concurrency:
+      group: slipway-deploy-${{ inputs.app }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    env:
+      APP: ${{ inputs.app }}
+      APP_URL: ${{ inputs.app_url }}
+      TARGET: ${{ inputs.sha }}
+      CONFIRM: ${{ inputs.confirm }}
+      HOST: ${{ inputs.host }}
+      SSH_USER: ${{ inputs.ssh_user }}
+      BUNDLE_GEMFILE: ${{ github.workspace }}/.slipway/kamal/Gemfile
+      BUNDLE_PATH: ${{ github.workspace }}/.slipway/gems
+      BUNDLE_FROZEN: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the request
+        run: |
+          if [ "$CONFIRM" != "$APP" ]; then
+            echo "::error::confirm must equal the app name ($APP)."
+            exit 1
+          fi
+          if ! [[ "$APP" =~ ^[a-z][a-z0-9-]{0,39}$ ]]; then
+            echo "::error::app must be lowercase letters, digits and dashes, and start with a letter."
+            exit 1
+          fi
+          if ! [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::sha must be a full 40-character commit SHA."
+            exit 1
+          fi
+          if [ -n "$HOST" ] && ! [[ "$HOST" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ && "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+            echo "::error::host must be a tailnet machine name and ssh_user a Unix user name."
+            exit 1
+          fi
+
+      # actionlint does not know these job context fields yet, so they come
+      # through toJSON(job). They name the Slipway commit that runs this job.
+      - name: Read which Slipway commit runs this workflow
+        id: slipway
+        env:
+          JOB_CONTEXT: ${{ toJSON(job) }}
+        run: |
+          repo="$(jq -r '.workflow_repository // empty' <<<"$JOB_CONTEXT")"
+          path="$(jq -r '.workflow_file_path // empty' <<<"$JOB_CONTEXT")"
+          sha="$(jq -r '.workflow_sha // empty' <<<"$JOB_CONTEXT")"
+          if ! [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && -n "$path" && "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The job context has no workflow_repository, workflow_file_path or workflow_sha."
+            exit 1
+          fi
+          { echo "repo=$repo"; echo "path=$path"; echo "sha=$sha"; } >>"$GITHUB_OUTPUT"
+
+      - name: Check out the guard and the Kamal lockfile of this Slipway commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.slipway.outputs.repo }}
+          ref: ${{ steps.slipway.outputs.sha }}
+          path: .slipway
+          sparse-checkout: |
+            kamal
+            scripts
+          persist-credentials: false
+
+      - name: Join the tailnet with GitHub OIDC
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: ${{ inputs.tailscale_tags != '' && inputs.tailscale_tags || format('tag:ci-{0}', inputs.app) }}
+
+      # The live commit does not prove the schema: a failed deploy can migrate
+      # the database and still leave the old container live. The database can.
+      - name: Read the live schema version
+        if: inputs.host != ''
+        run: |
+          install -m 0700 -d ~/.ssh
+          # The tailnet already authenticates the peer, so trusting the
+          # first host key seen over it is safe.
+          ssh-keyscan -T 15 "$HOST" >>~/.ssh/known_hosts
+          out="$(ssh -o BatchMode=yes "$SSH_USER@$HOST" docker exec "$APP-backup" /schema-version.sh)"
+          if ! [[ "$out" =~ ^migration=([A-Za-z0-9_.:-]*)$ ]]; then
+            echo "::error::$APP-backup gave no schema version. Check that it runs a backup image with /schema-version.sh."
+            exit 1
+          fi
+          echo "Live schema version: ${BASH_REMATCH[1]}"
+          echo "LIVE_MIGRATION=${BASH_REMATCH[1]}" >>"$GITHUB_ENV"
+
+      - name: Refuse to cross a migration that can break the old code
+        env:
+          APP_DIR: ${{ inputs.app_dir }}
+          MIGRATIONS_DIR: ${{ inputs.migrations_dir }}
+          MARKER: ${{ inputs.contract_marker }}
+          CONFIRM_UNAPPLIED: ${{ inputs.confirm_unapplied_migrations }}
+        run: .slipway/scripts/rollback-guard.sh
+
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: ${{ inputs.ruby_version }}
+          working-directory: .slipway/kamal
+
+      - name: Install Kamal from the lockfile
+        run: bundle install && bundle exec kamal version
+
+      - name: Record the job env before the secrets arrive
+        run: compgen -e | sort >"$RUNNER_TEMP/env-before"
+
+      - name: Fetch the app secrets with GitHub OIDC
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ vars.INFISICAL_IDENTITY_ID }}
+          project-slug: ${{ vars.INFISICAL_PROJECT }}
+          env-slug: ${{ inputs.environment }}
+          secret-path: ${{ inputs.secret_path }}
+
+      - name: Roll back to the image already on the server
+        working-directory: ${{ inputs.app_dir }}
+        env:
+          KAMAL_REGISTRY_PASSWORD: ${{ github.token }}
+        run: bundle exec kamal rollback "$TARGET"
+
+      - name: Remove the secrets from the job env
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/env-before" ] || exit 0
+          comm -13 "$RUNNER_TEMP/env-before" <(compgen -e | sort) | while read -r name; do
+            echo "$name=" >>"$GITHUB_ENV"
+          done
+
+      - name: Prove the SHA is live on the public URL
+        run: |
+          for _ in $(seq 1 60); do
+            LIVE="$(curl -fsS "$APP_URL/version.json" | jq -r .sha || true)"
+            if [ "$LIVE" = "$TARGET" ] && curl -fsS "$APP_URL/up" >/dev/null; then
+              echo "Live after rollback: $TARGET"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::kamal rollback finished, but $APP_URL never served $TARGET"
+          exit 1

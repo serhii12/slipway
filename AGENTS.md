@@ -1,0 +1,45 @@
+# AGENTS.md
+
+Slipway is a shared deploy kit. Service repos call its reusable workflows by full commit SHA. A change here reaches every app at its next pin.
+
+## Report evidence in three parts
+
+- Declared: what the code and config say, with file and line.
+- Observed: what a command showed now, with the time in UTC.
+- Unknown: what you could not check.
+
+## Stop and ask
+
+Stop and ask the owner before a deploy, a rollback, a restore, a reboot, a payment, a data delete or a change to a live account. The skills in `skills/` are read-only.
+
+## Rules for changes
+
+- Pin every third-party action to a full commit SHA with a version comment. Resolve the SHA with `git ls-remote`.
+- Pin every image by digest. Keep the backup image on the same Postgres major as the app database.
+- Move a pin only to a release that is at least 7 days old, the Dependabot cooldown. `scripts/check-pins.sh` must pass.
+- Every trust rule names a repo by its immutable IDs, `OWNER@OWNER_ID/REPO@REPO_ID`. Never use a wildcard in the owner or repo part.
+- Give each app and each infra role its own credentials. No credential may reach another app or the platform.
+- Put no secret value in the repo. Example files use `<...>` placeholders.
+- Hardcode no account. Owners, names, tags and IDs come from inputs, variables or example files.
+- Comments say why, never what.
+- Rename or remove an OpenTofu resource with a `moved` or `removed` block and a comment with the reason. Use `removed` with `lifecycle { destroy = false }` to forget a resource without destroying it.
+- Docs use short sentences, active voice and numbered steps.
+
+## Checks to run before a pull request
+
+```sh
+actionlint -ignore 'unexpected key "queue" for "concurrency" section' \
+  .github/workflows/*.yml templates/*/.github/workflows/*.yml
+zizmor --offline .github/workflows/
+shellcheck scripts/*.sh tests/*.sh images/backup/*.sh
+hadolint images/backup/Dockerfile
+scripts/check-pins.sh
+tofu fmt -check -recursive infra
+for d in infra/envs/* infra/modules/*; do (cd "$d" && tofu init -backend=false >/dev/null && tofu validate && { [ ! -d tests ] || tofu test; }); done
+tests/pin-slipway.sh
+tests/rollback-guard.sh
+SRC_PORT=5432 SCRATCH_PORT=5433 tests/backup-restore.sh
+gitleaks git --redact .
+```
+
+`tests/backup-restore.sh` drops the `postgres` database on the scratch server. Point it only at a throwaway server.

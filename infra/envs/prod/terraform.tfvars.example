@@ -1,0 +1,38 @@
+# Copy to terraform.tfvars and fill in. Nothing here is secret.
+# Keep the filled-in copy in a private fork or a private infra repo.
+
+# cx33 is the target. Use cpx22 while Hetzner lists CX types as not available.
+servers = {
+  "prod-1" = { server_type = "cx33", location = "nbg1" }
+}
+
+# Only for OpenSSH when Tailscale SSH is off. CI logs in with Tailscale SSH and has no key.
+operator_public_key = "ssh-ed25519 AAAA... operator"
+
+# Only reusable workflows from this repo may join the tailnet as an app's CI.
+# Each app's own repo is in apps.auto.tfvars.json, with its immutable IDs.
+slipway_repo = "<owner>/slipway"
+
+# Set true for the first apply only. It replaces the default tailnet policy.
+overwrite_existing_tailnet_policy = false
+
+cloudflare_zone_id           = "<zone-id>"
+cloudflare_backup_account_id = "<backup-account-id>"
+backup_bucket_prefix         = "<project>-prod-backups"
+
+# Edge rules. These values fit the Cloudflare Free plan.
+# Use "full" on the Pro plan or higher.
+waf_managed_ruleset = "free"
+# Keep the threshold above the app's own per-IP limit, so the app answers
+# first with 429 and Retry-After. Free allows only a 10 s period and timeout.
+rate_limit = {
+  paths               = ["/"]
+  requests_per_period = 300
+  period              = 10
+  mitigation_timeout  = 10
+}
+
+github_owner = "<owner>"
+github_repositories = {
+  "<service-repo>" = { required_checks = ["go", "web", "image"] }
+}

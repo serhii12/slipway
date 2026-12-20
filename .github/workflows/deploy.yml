@@ -1,0 +1,364 @@
+# Reusable deploy: build once, smoke-test that exact image, push it, attest
+# its provenance and SBOM, verify that attestation, join the tailnet, fetch
+# secrets, kamal deploy by SHA, then prove the public URL serves that SHA.
+# Service repos call it pinned by full SHA.
+name: deploy
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: Kamal service name. It is also the image name and the tag:ci-<app> tailnet tag.
+        type: string
+        required: true
+      app_dir:
+        description: Folder with the Dockerfile, config/deploy.yml and .kamal/secrets.
+        type: string
+        default: "."
+      app_url:
+        description: Public URL, for example https://app.example.com.
+        type: string
+        required: true
+      app_port:
+        description: Port the app listens on inside the container.
+        type: number
+        default: 3000
+      environment:
+        description: Infisical environment slug.
+        type: string
+        default: prod
+      secret_path:
+        description: Infisical folder with the app secrets, in the project that INFISICAL_PROJECT names.
+        type: string
+        default: /
+      tailscale_tags:
+        description: Tag that the CI node joins the tailnet with. Empty means tag:ci-<app>.
+        type: string
+        default: ""
+      ruby_version:
+        type: string
+        default: "3.4"
+      attest:
+        description: >-
+          Attest and verify provenance and an SBOM. GitHub supports attestations in
+          private repos only on GitHub Enterprise Cloud. Set false there.
+        type: boolean
+        default: true
+      first_deploy:
+        description: >-
+          Set true only for the first deploy of an app, when /version.json cannot
+          answer yet. Otherwise a deploy stops when it cannot read the live SHA.
+        type: boolean
+        default: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ship:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # One deploy or rollback per app at a time, in every environment, because
+    # they all push and pull the same <app>:<sha> tag. A running deploy is never
+    # cancelled, because a half-finished Kamal run can leave the lock held.
+    # queue: max keeps every pending run. The default cancels all but one.
+    concurrency:
+      group: slipway-deploy-${{ inputs.app }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    services:
+      postgres:
+        image: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+        env:
+          POSTGRES_PASSWORD: smoke
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 5s --health-retries 15
+    env:
+      APP: ${{ inputs.app }}
+      APP_DIR: ${{ inputs.app_dir }}
+      APP_URL: ${{ inputs.app_url }}
+      APP_PORT: ${{ inputs.app_port }}
+      # A deploy that waits for CI runs on workflow_run, where github.sha is the
+      # branch tip, not the commit that CI tested.
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      BUNDLE_GEMFILE: ${{ github.workspace }}/.slipway/kamal/Gemfile
+      BUNDLE_PATH: ${{ github.workspace }}/.slipway/gems
+      BUNDLE_FROZEN: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          persist-credentials: false
+
+      - name: Check the inputs
+        run: |
+          if ! [[ "$APP" =~ ^[a-z][a-z0-9-]{0,39}$ ]]; then
+            echo "::error::app must be lowercase letters, digits and dashes, and start with a letter."
+            exit 1
+          fi
+
+      # actionlint does not know these job context fields yet, so they come
+      # through toJSON(job). They name the Slipway commit that runs this job.
+      - name: Read which Slipway commit runs this workflow
+        id: slipway
+        env:
+          JOB_CONTEXT: ${{ toJSON(job) }}
+        run: |
+          repo="$(jq -r '.workflow_repository // empty' <<<"$JOB_CONTEXT")"
+          path="$(jq -r '.workflow_file_path // empty' <<<"$JOB_CONTEXT")"
+          sha="$(jq -r '.workflow_sha // empty' <<<"$JOB_CONTEXT")"
+          if ! [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && -n "$path" && "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The job context has no workflow_repository, workflow_file_path or workflow_sha."
+            exit 1
+          fi
+          { echo "repo=$repo"; echo "path=$path"; echo "sha=$sha"; } >>"$GITHUB_OUTPUT"
+
+      # workflow_run filters by branch name, and a tag can carry the same name.
+      # Only a commit in the default branch's history may deploy.
+      - name: Check that the commit is on the default branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEPLOY_SHA...$DEFAULT_BRANCH" --jq .status)" || status=error
+          if [ "$status" != ahead ] && [ "$status" != identical ]; then
+            echo "::error::$DEPLOY_SHA is not in the history of $DEFAULT_BRANCH ($status). Deploys run only from $DEFAULT_BRANCH."
+            exit 1
+          fi
+
+      # Runs can finish out of order, most of all when deploys wait for CI.
+      # Never put an older commit over a newer one that is already live, and
+      # never guess: a live SHA that cannot be read stops the deploy.
+      - name: Skip if production already runs a newer commit
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIRST_DEPLOY: ${{ inputs.first_deploy }}
+        run: |
+          if ! body="$(curl -fsS -m 10 --retry 3 "$APP_URL/version.json")"; then
+            if [ "$FIRST_DEPLOY" = true ]; then
+              echo "::notice::first_deploy is true and $APP_URL/version.json does not answer. Deploying."
+              exit 0
+            fi
+            echo "::error::Cannot read $APP_URL/version.json, so this run cannot prove that $DEPLOY_SHA is not older than the live commit. Fix the app or app_url. For the first deploy of an app only, set first_deploy: true."
+            exit 1
+          fi
+          live="$(jq -r '.sha // empty' <<<"$body" 2>/dev/null || true)"
+          if ! [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::$APP_URL/version.json has no 40-character sha, so this run cannot compare it with $DEPLOY_SHA."
+            exit 1
+          fi
+          if [ "$live" = "$DEPLOY_SHA" ]; then
+            exit 0
+          fi
+          if ! status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEPLOY_SHA...$live" --jq .status)"; then
+            echo "::error::GitHub cannot compare $DEPLOY_SHA with the live commit $live."
+            exit 1
+          fi
+          case "$status" in
+            ahead)
+              echo "::notice::Production runs $live, which is newer than $DEPLOY_SHA. Skipped."
+              echo "skip=true" >>"$GITHUB_OUTPUT"
+              ;;
+            behind) ;;
+            *)
+              echo "::error::The live commit $live and $DEPLOY_SHA are $status. Deploy a commit that contains the live one."
+              exit 1
+              ;;
+          esac
+
+      - name: Build once, tagged by commit
+        if: steps.tip.outputs.skip != 'true'
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${APP}:${DEPLOY_SHA}"
+          echo "IMAGE=$IMAGE" >>"$GITHUB_ENV"
+          docker build --build-arg GIT_SHA="$DEPLOY_SHA" \
+            --label org.opencontainers.image.revision="$DEPLOY_SHA" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            -t "$IMAGE" "$APP_DIR"
+
+      # Only DATABASE_URL and PORT: the image must start, run every migration
+      # on an empty database and turn ready with nothing else set.
+      - name: Smoke-test the exact image
+        if: steps.tip.outputs.skip != 'true'
+        run: |
+          docker run -d --name smoke --network host \
+            -e DATABASE_URL="postgres://postgres:smoke@localhost:5432/postgres?sslmode=disable" \
+            -e PORT="$APP_PORT" "$IMAGE"
+          for _ in $(seq 1 30); do
+            if curl -fsS "localhost:$APP_PORT/up" >/dev/null &&
+               [ "$(curl -fsS "localhost:$APP_PORT/version.json" | jq -r .sha)" = "$DEPLOY_SHA" ]; then
+              echo "Smoke test passed: /up is 200 and /version.json reports $DEPLOY_SHA"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs smoke
+          echo "::error::The image never turned ready or never reported $DEPLOY_SHA"
+          exit 1
+
+      - name: Push the tested image
+        if: steps.tip.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker push "$IMAGE"
+          digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)"
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The registry gave no digest for $IMAGE"
+            exit 1
+          fi
+          echo "IMAGE_NAME=${IMAGE%:*}" >>"$GITHUB_ENV"
+          echo "IMAGE_DIGEST=$digest" >>"$GITHUB_ENV"
+          echo "Pushed ${IMAGE%:*}@$digest"
+
+      - name: Warn that provenance is off
+        if: steps.tip.outputs.skip != 'true' && !inputs.attest
+        run: echo "::warning::attest is false. This image has no provenance or SBOM, and nothing checks it before the deploy."
+
+      # Syft directly, with a checksum, is the same tool that anchore/sbom-action
+      # downloads, without that action's artifact and release uploads. A new
+      # release moves in only after the 7-day cooldown that Dependabot uses.
+      - name: Write the SBOM of the pushed digest
+        if: steps.tip.outputs.skip != 'true' && inputs.attest
+        env:
+          SYFT_VERSION: "1.57.2"
+          SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+        run: |
+          dir="$(mktemp -d)"
+          curl -fsSLo "$dir/syft.tgz" \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          echo "$SYFT_SHA256  $dir/syft.tgz" | sha256sum -c -
+          tar -xzf "$dir/syft.tgz" -C "$dir" syft
+          "$dir/syft" scan "registry:${IMAGE_NAME}@${IMAGE_DIGEST}" -q -o "spdx-json=$RUNNER_TEMP/sbom.spdx.json"
+
+      - name: Attest build provenance
+        if: steps.tip.outputs.skip != 'true' && inputs.attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ env.IMAGE_DIGEST }}
+
+      - name: Attest the SBOM
+        if: steps.tip.outputs.skip != 'true' && inputs.attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ env.IMAGE_DIGEST }}
+          sbom-path: ${{ runner.temp }}/sbom.spdx.json
+
+      # A reusable workflow signs as itself, so the check pins the Slipway
+      # workflow file and commit.
+      - name: Verify the provenance of the exact digest
+        if: steps.tip.outputs.skip != 'true' && inputs.attest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_REPO: ${{ steps.slipway.outputs.repo }}
+          SIGNER_PATH: ${{ steps.slipway.outputs.path }}
+          SIGNER_SHA: ${{ steps.slipway.outputs.sha }}
+        run: |
+          gh attestation verify "oci://${IMAGE_NAME}@${IMAGE_DIGEST}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$SIGNER_REPO/$SIGNER_PATH" \
+            --signer-digest "$SIGNER_SHA" \
+            --deny-self-hosted-runners
+
+      # Checked out after the build, so the app's build context never holds it.
+      - name: Check out the Kamal lockfile of this Slipway commit
+        if: steps.tip.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.slipway.outputs.repo }}
+          ref: ${{ steps.slipway.outputs.sha }}
+          path: .slipway
+          sparse-checkout: kamal
+          persist-credentials: false
+
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        if: steps.tip.outputs.skip != 'true'
+        with:
+          ruby-version: ${{ inputs.ruby_version }}
+          working-directory: .slipway/kamal
+
+      # Every gem version and checksum comes from Gemfile.lock. Frozen fails
+      # the install instead of resolving anything new. No secret exists yet.
+      - name: Install Kamal from the lockfile
+        if: steps.tip.outputs.skip != 'true'
+        run: bundle install && bundle exec kamal version
+
+      - name: Join the tailnet with GitHub OIDC
+        if: steps.tip.outputs.skip != 'true'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: ${{ inputs.tailscale_tags != '' && inputs.tailscale_tags || format('tag:ci-{0}', inputs.app) }}
+
+      - name: Record the job env before the secrets arrive
+        if: steps.tip.outputs.skip != 'true'
+        run: compgen -e | sort >"$RUNNER_TEMP/env-before"
+
+      # The action can only export to the job env. The step after Kamal
+      # blanks every name it added, so no later step or post step sees them.
+      - name: Fetch the app secrets with GitHub OIDC
+        if: steps.tip.outputs.skip != 'true'
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ vars.INFISICAL_IDENTITY_ID }}
+          project-slug: ${{ vars.INFISICAL_PROJECT }}
+          env-slug: ${{ inputs.environment }}
+          secret-path: ${{ inputs.secret_path }}
+
+      - name: Deploy the tested image
+        if: steps.tip.outputs.skip != 'true'
+        # Kamal reads .kamal/secrets relative to the folder it runs in.
+        working-directory: ${{ inputs.app_dir }}
+        env:
+          # Valid only while this job runs. A later pull (an accessory reboot) needs a fresh token.
+          KAMAL_REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          # Kamal pulls by tag. Stop if the tag no longer names the digest
+          # that was tested and verified.
+          live="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)"
+          if [ "$live" != "$IMAGE_DIGEST" ]; then
+            echo "::error::$IMAGE now names $live, not the tested $IMAGE_DIGEST"
+            exit 1
+          fi
+          bundle exec kamal deploy --skip-push --version="$DEPLOY_SHA"
+
+      - name: Remove the secrets from the job env
+        if: always() && steps.tip.outputs.skip != 'true'
+        run: |
+          [ -f "$RUNNER_TEMP/env-before" ] || exit 0
+          comm -13 "$RUNNER_TEMP/env-before" <(compgen -e | sort) | while read -r name; do
+            echo "$name=" >>"$GITHUB_ENV"
+          done
+
+      # Kamal's exit code proves the server took the container. Only the
+      # public URL proves what visitors get through Cloudflare, DNS and TLS.
+      - name: Prove the SHA is live on the public URL
+        if: steps.tip.outputs.skip != 'true'
+        run: |
+          for _ in $(seq 1 60); do
+            LIVE="$(curl -fsS "$APP_URL/version.json" | jq -r .sha || true)"
+            if [ "$LIVE" = "$DEPLOY_SHA" ] && curl -fsS "$APP_URL/up" >/dev/null; then
+              echo "Live: $DEPLOY_SHA"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Kamal finished, but $APP_URL never served $DEPLOY_SHA"
+          exit 1

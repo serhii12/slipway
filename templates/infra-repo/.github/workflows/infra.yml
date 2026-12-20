@@ -1,0 +1,48 @@
+# Lives in your private infra repo next to infra/envs/prod.
+#
+# plan and drift use the read-only identities (INFISICAL_PLAN_*, TS_INFRA_PLAN_*).
+# apply runs in the GitHub environment infra-apply. Its deployment branch
+# rule admits main only, and only that environment's OIDC subject can use
+# the apply identities (INFISICAL_APPLY_*, TS_INFRA_*).
+name: infra
+
+on:
+  pull_request:
+    paths: ["infra/**"]
+  push:
+    branches: [main]
+    paths: ["infra/**"]
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request'
+    uses: <owner>/slipway/.github/workflows/infra.yml@<full-sha>
+    with:
+      mode: plan
+    permissions:
+      contents: read
+      id-token: write
+
+  apply:
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    uses: <owner>/slipway/.github/workflows/infra.yml@<full-sha>
+    with:
+      mode: apply
+    permissions:
+      contents: read
+      id-token: write
+
+  drift:
+    if: github.event_name == 'schedule'
+    uses: <owner>/slipway/.github/workflows/infra.yml@<full-sha>
+    with:
+      mode: drift
+    permissions:
+      contents: read
+      id-token: write
