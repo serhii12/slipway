@@ -1,0 +1,122 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      BIN: ${{ github.workspace }}/.bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # gitleaks scans the whole history, not only the last commit.
+          fetch-depth: 0
+
+      # Each tool is a pinned release, checked against a known SHA-256, and
+      # past the 7-day cooldown that Dependabot uses for everything else.
+      - name: Install linters
+        run: |
+          mkdir -p "$BIN"
+          cd "$(mktemp -d)"
+          fetch() { curl -fsSLo "$2" "$1"; echo "$3  $2" | sha256sum -c -; }
+          fetch https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            actionlint.tgz 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          tar -xzf actionlint.tgz actionlint && install -m 0755 actionlint "$BIN/"
+          fetch https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz \
+            shellcheck.txz 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+          tar -xJf shellcheck.txz && install -m 0755 shellcheck-v0.12.0/shellcheck "$BIN/"
+          fetch https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64 \
+            hadolint a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
+          install -m 0755 hadolint "$BIN/"
+          fetch https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            gitleaks.tgz 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          tar -xzf gitleaks.tgz gitleaks && install -m 0755 gitleaks "$BIN/"
+          echo "$BIN" >>"$GITHUB_PATH"
+
+      - name: gitleaks
+        run: gitleaks git --redact --no-banner --exit-code 1 .
+
+      # actionlint 1.7.12 does not know concurrency.queue yet. GitHub documents
+      # queue: max, and nothing else in that section is ignored.
+      - name: actionlint
+        run: |
+          actionlint -shellcheck="$BIN/shellcheck" \
+            -ignore 'unexpected key "queue" for "concurrency" section' \
+            .github/workflows/*.yml templates/*/.github/workflows/*.yml
+
+      - name: Pins agree across copies
+        run: scripts/check-pins.sh
+
+      - name: shellcheck
+        run: |
+          shellcheck scripts/*.sh tests/*.sh images/backup/*.sh \
+            templates/platform/postgres/*.sh templates/service/.kamal/hooks/pre-deploy
+
+      - name: hadolint
+        run: hadolint images/backup/Dockerfile
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: "1.13.11"
+          tofu_wrapper: false
+
+      - name: tofu fmt
+        run: tofu fmt -check -recursive -diff infra
+
+      # Module tests use mock providers, so they need no account.
+      - name: tofu validate and test
+        run: |
+          for dir in infra/envs/* infra/modules/*; do
+            echo "== $dir"
+            (cd "$dir" && tofu init -backend=false -input=false >/dev/null && tofu validate && { [ ! -d tests ] || tofu test; })
+          done
+
+  # The collector config of templates/platform, checked by the pinned image itself.
+  collector-config:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate templates/platform/otel/collector.yaml
+        run: |
+          image="$(grep -m1 -oE 'otel/opentelemetry-collector-contrib:[^ ]+@sha256:[0-9a-f]{64}' templates/platform/config/deploy.yml)"
+          docker run --rm -v /:/hostfs:ro \
+            -v "$PWD/templates/platform/otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+            -e OTEL_BACKEND_USER=u -e OTEL_BACKEND_TOKEN=t -e OTEL_BACKEND_ENDPOINT=https://otlp.example.com \
+            "$image" validate --config=/etc/otelcol-contrib/config.yaml
+
+  script-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: pin-slipway
+        run: tests/pin-slipway.sh
+      - name: rollback-guard
+        run: tests/rollback-guard.sh

@@ -1,0 +1,17 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+/deploy
+/deploy.pub
+/backup.txt
+.bin/
+# Modules are consumed by envs. Only env roots keep a lock file.
+infra/modules/**/.terraform.lock.hcl

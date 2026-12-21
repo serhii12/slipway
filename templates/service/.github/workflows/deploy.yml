@@ -1,0 +1,34 @@
+# Deploys after the ci workflow passes on the default branch.
+# Run scripts/pin-slipway.sh from the Slipway repo to replace <full-sha>.
+name: deploy
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    uses: <owner>/slipway/.github/workflows/deploy.yml@<full-sha>
+    with:
+      app: <app>
+      app_dir: .
+      app_url: https://<app>.example.com
+      # A private repo needs GitHub Enterprise Cloud for attestations.
+      # On Free, Pro or Team, a private repo sets attest: false.
+      attest: true
+      # true only for the first deploy, when /version.json cannot answer yet.
+      # Remove it in the next pull request.
+      first_deploy: false
+    # A called workflow gets no more than these. attestations and id-token
+    # let it sign the image provenance and SBOM.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write

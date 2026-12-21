@@ -1,0 +1,101 @@
+# The shared services of one Slipway server: one Postgres and one
+# OpenTelemetry collector for every app on that server. It lives in the
+# private infra repo under platform/. Each server has its own destination
+# file, config/deploy.<server>.yml, that names the host.
+#
+# Kamal only boots and reboots these accessories. There is no app role, so
+# never run kamal deploy here. docs/design.md, "One Postgres per server",
+# gives the reasons.
+service: platform
+# Kamal requires an image even when no app role uses it.
+image: <owner>/slipway-platform
+
+ssh:
+  user: deploy
+
+# Kamal logs in before it pulls. Both images are public, so any token with
+# read:packages works.
+registry:
+  server: ghcr.io
+  username: <owner>
+  password: [KAMAL_REGISTRY_PASSWORD]
+
+builder:
+  arch: amd64
+
+accessories:
+  # platform-db on the kamal network. No port is published. Apps reach it
+  # as platform-db:5432 with sslmode=require.
+  db:
+    image: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    # Sized for a 16 GB server with a 4 GB limit: shared_buffers is a quarter
+    # of the limit. 200 connections fit about 15 apps with a pool of 10, plus
+    # their backups. Change these numbers together with options.memory.
+    # docs/design.md, "How many apps fit on one server", has 4 GB and 8 GB values.
+    cmd: >-
+      slipway-db-start postgres
+      -c hba_file=/etc/postgresql/pg_hba.conf
+      -c ssl=on
+      -c ssl_cert_file=/var/lib/postgresql/tls/server.crt
+      -c ssl_key_file=/var/lib/postgresql/tls/server.key
+      -c ssl_min_protocol_version=TLSv1.3
+      -c password_encryption=scram-sha-256
+      -c max_connections=200
+      -c shared_buffers=1GB
+      -c effective_cache_size=2GB
+      -c work_mem=8MB
+      -c maintenance_work_mem=128MB
+      -c log_min_duration_statement=250ms
+      -c log_parameter_max_length=0
+      -c log_lock_waits=on
+    env:
+      secret:
+        # The image needs it on first boot. pg_hba.conf refuses every network
+        # login as postgres, so it is never used to log in.
+        - POSTGRES_PASSWORD
+    files:
+      - local: postgres/start.sh
+        remote: /usr/local/bin/slipway-db-start
+        mode: "0755"
+      - local: postgres/pg_hba.conf
+        remote: /etc/postgresql/pg_hba.conf
+        mode: "0644"
+      - local: postgres/init.sql
+        remote: /docker-entrypoint-initdb.d/10-slipway.sql
+        mode: "0644"
+    # Postgres 18 images mount data here. Older majors used /var/lib/postgresql/data.
+    directories:
+      - data:/var/lib/postgresql
+    options:
+      memory: 4g
+      # Postgres stops cleanly on SIGINT within this time. Docker's default 10 s
+      # can kill a checkpoint halfway, and then the next start must recover.
+      stop-timeout: 120
+      # Parallel queries share memory through /dev/shm. Docker's 64 MB default
+      # makes them fail with "could not resize shared memory segment".
+      shm-size: 256m
+
+  # platform-otel on the kamal network. Apps send OTLP/HTTP to
+  # http://platform-otel:4318 with OTEL_SERVICE_NAME=<app>.
+  otel:
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    files:
+      - local: otel/collector.yaml
+        remote: /etc/otelcol-contrib/config.yaml
+    volumes:
+      - /:/hostfs:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    env:
+      clear:
+        OTEL_BACKEND_ENDPOINT: https://otlp.example.com/otlp
+      secret:
+        - OTEL_BACKEND_USER
+        - OTEL_BACKEND_TOKEN
+    options:
+      # The Docker socket and the container log files are readable by root only.
+      # Read access to the socket is full Docker API access, which is root on
+      # the server: keep this image pinned and the config in review.
+      user: "0"
+      # memory_limiter in otel/collector.yaml works in percent of this limit.
+      memory: 512m

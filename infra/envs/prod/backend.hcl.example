@@ -1,0 +1,4 @@
+# Copy to backend.hcl and fill in. Account IDs are not secrets.
+# The state bucket is made once by hand, because OpenTofu needs it before it can run.
+bucket    = "<state-bucket>"
+endpoints = { s3 = "https://<backup-account-id>.r2.cloudflarestorage.com" }

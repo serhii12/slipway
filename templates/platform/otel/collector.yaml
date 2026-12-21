@@ -1,0 +1,169 @@
+# OpenTelemetry Collector (contrib) shared by every app on one server.
+# Image: otel/opentelemetry-collector-contrib:0.167.0, pinned in config/deploy.yml.
+# Apps send OTLP/HTTP to platform-otel:4318 and set OTEL_SERVICE_NAME, which
+# keeps their data apart in the backend. The collector owns the backend
+# choice, so a backend change is an edit here and a reboot, never an app release.
+
+extensions:
+  basic_auth/backend:
+    client_auth:
+      username: ${env:OTEL_BACKEND_USER}
+      password: ${env:OTEL_BACKEND_TOKEN}
+
+receivers:
+  otlp:
+    protocols:
+      # HTTP only. The port is not published: only containers on the kamal
+      # Docker network reach it.
+      http:
+        endpoint: 0.0.0.0:4318
+
+  host_metrics:
+    # The host root is mounted read-only at /hostfs.
+    root_path: /hostfs
+    collection_interval: 30s
+    scrapers:
+      cpu: {}
+      memory: {}
+      load: {}
+      disk: {}
+      filesystem: {}
+      network: {}
+
+  # Memory and CPU per container. This shows which app is the noisy neighbor.
+  docker_stats:
+    endpoint: unix:///var/run/docker.sock
+    collection_interval: 30s
+
+  file_log/containers:
+    include:
+      - /var/lib/docker/containers/*/*-json.log
+    start_at: end
+    include_file_path: true
+    operators:
+      - type: container
+        format: docker
+        add_metadata_from_filepath: false
+
+  # The collector's own metrics, so a full export queue can raise an alert.
+  prometheus/self:
+    config:
+      scrape_configs:
+        - job_name: otelcol
+          scrape_interval: 30s
+          static_configs:
+            - targets: ["127.0.0.1:8888"]
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 25
+
+  # Header attributes that carry credentials are masked whole. Values that
+  # look like credentials are masked wherever they appear.
+  redaction:
+    allow_all_keys: true
+    blocked_key_patterns:
+      - "(?i)(^|\\.)(authorization|proxy-authorization|cookie|set-cookie)$"
+    blocked_values:
+      - "(?i)bearer\\s+[A-Za-z0-9._~+/=-]+"
+      - "sk-[A-Za-z0-9_-]{16,}"
+      # A JWT: three base64url segments, the first one a JSON header.
+      - "eyJ[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]*"
+      # A Postgres URL with a password, for example in a crash log.
+      - "postgres(ql)?://[^:@/\\s]+:[^@/\\s]+@"
+      # Query parameters that carry credentials or OAuth codes.
+      - "(?i)[?&](access_token|id_token|refresh_token|token|code|state|api_key|apikey|key|password|secret|client_secret|signature|sig)=[^&#\\s\"]+"
+    summary: info
+
+  # Apps record every trace, so the keep or drop decision is made here with
+  # the whole trace. Errors and slow traces are always kept, and a share of
+  # the rest. The policies are OR-ed.
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 50000
+    policies:
+      - name: errors
+        type: status_code
+        status_code: {status_codes: [ERROR]}
+      - name: slow
+        type: latency
+        latency: {threshold_ms: 2000}
+      - name: baseline
+        type: probabilistic
+        probabilistic: {sampling_percentage: 20}
+
+connectors:
+  # span_metrics counts every span before sampling. Only the sampled traces
+  # reach the backend.
+  forward/sampling: {}
+
+  span_metrics:
+    histogram:
+      # Explicit, so metric names do not change when the connector's default
+      # unit moves to seconds.
+      unit: ms
+      explicit:
+        buckets: [100ms, 500ms, 2s]
+    # service.name is always a dimension, so each app has its own series.
+    # An app that does not set an attribute below gets no series for it.
+    dimensions:
+      - name: http.route
+      - name: http.response.status_code
+      - name: app.error.kind
+      - name: app.job.kind
+      - name: app.job.status
+    # Caps the series count if a high-cardinality value reaches a dimension.
+    aggregation_cardinality_limit: 5000
+    metrics_flush_interval: 30s
+
+exporters:
+  # Batching lives in the exporter queue. The batch processor is deprecated
+  # since 0.167.0.
+  otlp_http/backend:
+    endpoint: ${env:OTEL_BACKEND_ENDPOINT}
+    auth:
+      authenticator: basic_auth/backend
+    sending_queue:
+      enabled: true
+      sizer: items
+      queue_size: 100000
+      batch:
+        sizer: items
+        min_size: 2000
+        flush_timeout: 5s
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 300s
+
+service:
+  extensions: [basic_auth/backend]
+  telemetry:
+    logs:
+      level: warn
+    metrics:
+      level: normal
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, redaction]
+      exporters: [span_metrics, forward/sampling]
+    traces/sampled:
+      receivers: [forward/sampling]
+      processors: [tail_sampling]
+      exporters: [otlp_http/backend]
+    metrics:
+      receivers: [otlp, host_metrics, docker_stats, span_metrics, prometheus/self]
+      processors: [memory_limiter]
+      exporters: [otlp_http/backend]
+    logs:
+      receivers: [otlp, file_log/containers]
+      processors: [memory_limiter, redaction]
+      exporters: [otlp_http/backend]

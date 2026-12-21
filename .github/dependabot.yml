@@ -1,0 +1,41 @@
+version: 2
+
+updates:
+  # Moves the SHA pins forward, with the version comment, after a week.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  # This is the only Postgres digest that Dependabot moves. scripts/check-pins.sh
+  # fails CI until every other copy matches it.
+  - package-ecosystem: docker
+    directory: /images/backup
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      # pg_dump must match the app database major. A major upgrade is a
+      # planned database migration, never a weekly bump.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+
+  # Kamal and every gem under it, with checksums, in kamal/Gemfile.lock.
+  - package-ecosystem: bundler
+    directory: /kamal
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: terraform
+    directories:
+      - /infra/envs/prod
+      - /infra/modules/*
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
