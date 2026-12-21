@@ -13,13 +13,14 @@ Report each item as pass, fail or unknown, with the file and line or the command
 1. `.github/workflows/deploy.yml` calls `<owner>/slipway/.github/workflows/deploy.yml@<40-hex SHA>`. No `<full-sha>` placeholder is left.
 2. The job grants `contents: read`, `packages: write`, `id-token: write` and `attestations: write`. A private repo that is not on GitHub Enterprise Cloud passes `attest: false`.
 3. `config/deploy.yml` has a unique `service`, its own `proxy.host`, `proxy.healthcheck.path: /up` and `deploy_timeout: 120`. `ssh` has `user: deploy` and no `key_data`.
-4. The backup accessory image is `ghcr.io/<owner>/slipway-backup:<40-hex SHA>`. No `<sha>` placeholder is left. `R2_BUCKET` names this app's own bucket. `MIGRATIONS_TABLE` and `MIGRATIONS_COLUMN` match the app's migration tool.
-5. `.kamal/secrets` holds only `NAME=$NAME` lines and no `SSH_PRIVATE_KEY`.
-6. The repo variables `TS_CLIENT_ID`, `TS_AUDIENCE`, `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT` exist. Evidence: `gh variable list`.
-7. The repo has no Actions secrets for deploys. Evidence: the owner's word or the settings page. Otherwise report unknown.
-8. The Dockerfile accepts `ARG GIT_SHA` and the app serves `GET /up` and `GET /version.json`.
-9. `curl -fsS https://<host>/up` fails or answers. Record which. A new app has no answer yet, so its first deploy needs `first_deploy: true`.
-10. `rollback.yml` sets `migrations_dir` to a folder that exists, relative to `app_dir`, and sets `host`.
+4. The backup accessory image is `ghcr.io/<owner>/slipway-backup:<40-hex SHA>`. No `<sha>` placeholder is left. `R2_BUCKET` names this app's own bucket. `MIGRATIONS_TABLE` and `MIGRATIONS_COLUMN` match the app's migration tool. Its `DATABASE_URL` comes from `BACKUP_DATABASE_URL`. No `db` accessory is left: the database is on the server's shared Postgres.
+5. `.kamal/hooks/pre-deploy` is executable, and its `migrate_command` has no `<...>` placeholder.
+6. `.kamal/secrets` holds only `NAME=$NAME` lines and no `SSH_PRIVATE_KEY`.
+7. The repo variables `TS_CLIENT_ID`, `TS_AUDIENCE`, `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT` exist. Evidence: `gh variable list`.
+8. The repo has no Actions secrets for deploys. Evidence: the owner's word or the settings page. Otherwise report unknown.
+9. The Dockerfile accepts `ARG GIT_SHA` and the app serves `GET /up` and `GET /version.json`.
+10. `curl -fsS https://<host>/up` fails or answers. Record which. A new app has no answer yet, so its first deploy needs `first_deploy: true`.
+11. `rollback.yml` sets `migrations_dir` to a folder that exists, relative to `app_dir`, and sets `host`.
 
 Separate what the files declare from what you observed and from what is unknown.
 

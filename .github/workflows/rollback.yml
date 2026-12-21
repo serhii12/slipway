@@ -34,9 +34,9 @@ on:
         default: "-- contract:"
       host:
         description: >-
-          Tailnet name of the server that runs <app>-backup. The rollback reads
-          the live schema version there. Empty means the guard cannot tell
-          which migrations ran.
+          Tailnet name of the server that runs <app>-backup and the shared
+          Postgres. The rollback reads the live schema version there. Empty
+          means the guard cannot tell which migrations ran.
         type: string
         default: ""
       ssh_user:
@@ -52,6 +52,13 @@ on:
         description: Infisical environment slug.
         type: string
         default: prod
+      infisical_url:
+        description: >-
+          Infisical API URL. Empty means the caller's INFISICAL_API_URL variable,
+          and then Infisical Cloud. A self-hosted Infisical on the tailnet works,
+          because the job joins the tailnet first.
+        type: string
+        default: ""
       secret_path:
         type: string
         default: /
@@ -154,6 +161,8 @@ jobs:
 
       # The live commit does not prove the schema: a failed deploy can migrate
       # the database and still leave the old container live. The database can.
+      # The backup container reads it as <db>_backup, which can only SELECT,
+      # and only in this app's database on the shared Postgres.
       - name: Read the live schema version
         if: inputs.host != ''
         run: |
@@ -191,6 +200,7 @@ jobs:
       - name: Fetch the app secrets with GitHub OIDC
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
         with:
+          domain: ${{ inputs.infisical_url || vars.INFISICAL_API_URL || 'https://app.infisical.com' }}
           method: oidc
           identity-id: ${{ vars.INFISICAL_IDENTITY_ID }}
           project-slug: ${{ vars.INFISICAL_PROJECT }}

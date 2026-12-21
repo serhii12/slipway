@@ -1,14 +1,15 @@
 # Slipway
 
-> Slipway is a shared deploy kit for small web apps on one Hetzner server behind Cloudflare. Service repos call its reusable GitHub Actions workflows pinned by commit SHA. It builds an image once per commit, smoke-tests that exact image, deploys it with Kamal over Tailscale SSH with per-app secrets from Infisical through OIDC, proves the public URL serves the SHA, and backs up Postgres nightly to a per-app R2 bucket with a monthly restore drill.
+> Slipway is a shared deploy kit for small web apps on one Hetzner server behind Cloudflare. Each app lives in its own repo, and service repos call its reusable GitHub Actions workflows pinned by commit SHA. It builds an image once per commit, smoke-tests that exact image, deploys it with Kamal over Tailscale SSH with per-app secrets from Infisical through OIDC, and proves the public URL serves the SHA. Each server runs one shared Postgres and one OpenTelemetry collector. Each app has its own database, roles, backup container, R2 bucket and age key, with a nightly backup and a monthly restore drill.
 
 ## Docs
 
 - [README](README.md): what the kit does, the values an adopter sets, platform setup and adoption steps
 - [Design](docs/design.md): the reason for each rule, with public sources
 - [Restore](docs/restore.md): restore a production database from an encrypted dump
-- [Host replacement](docs/host-replacement.md): replace a server with tofu apply -replace
+- [Host replacement](docs/host-replacement.md): replace a server through the infra workflow, with a break-glass path
 - [Secret rotation](docs/secret-rotation.md): every secret with owner, scope, rotate-by date and procedure
+- [Self-hosted Infisical](docs/self-hosted-infisical.md): run the open-source Infisical on the tailnet before the second app
 - [AGENTS.md](AGENTS.md): rules for coding agents that change this repo
 
 ## Workflows
@@ -26,8 +27,9 @@
 - [pin-slipway.sh](scripts/pin-slipway.sh): pins a caller repo to one Slipway commit
 - [rollback-guard.sh](scripts/rollback-guard.sh): refuses a rollback across a migration that can break the old code
 - [check-pins.sh](scripts/check-pins.sh): fails when two copies of a pin differ
+- [app-database.sh](scripts/app-database.sh): makes one app's database and roles on the shared Postgres
 - [Kamal lockfile](kamal/Gemfile.lock): the Kamal version and its gems with checksums
-- [Templates](templates): files to copy into a service repo or an infra repo
+- [Templates](templates): files to copy into a service repo, or into an infra repo for the platform service and a self-hosted Infisical
 
 ## Optional
 

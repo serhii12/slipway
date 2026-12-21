@@ -14,8 +14,8 @@ run "each_apps_ci_reaches_and_logs_in_to_its_own_server_only" {
   command = plan
 
   assert {
-    condition     = [for g in jsondecode(tailscale_acl.this.acl).grants : g.dst if g.src == ["tag:ci-shop"]] == [["tag:server-prod-1"]]
-    error_message = "tag:ci-shop has a network grant beyond its own server."
+    condition     = [for g in jsondecode(tailscale_acl.this.acl).grants : [g.dst, g.ip] if contains(g.src, "tag:ci-shop")] == [[["tag:server-prod-1"], ["tcp:22"]]]
+    error_message = "tag:ci-shop has a network grant beyond port 22 of its own server."
   }
   assert {
     condition     = [for r in jsondecode(tailscale_acl.this.acl).ssh : r.dst if r.src == ["tag:ci-shop"]] == [["tag:server-prod-1"]]
@@ -94,4 +94,43 @@ run "rejects_a_wildcard_slipway_repo" {
     slipway_repo = "acme/*"
   }
   expect_failures = [var.slipway_repo]
+}
+
+run "a_self_hosted_infisical_is_reachable_on_443_only_and_hosts_no_app" {
+  command = plan
+  variables {
+    servers          = ["prod-1", "prod-2", "secrets-1"]
+    infisical_server = "secrets-1"
+  }
+
+  assert {
+    condition     = [for g in jsondecode(tailscale_acl.this.acl).grants : [g.dst, g.ip] if contains(g.src, "tag:ci-shop")] == [[["tag:server-secrets-1"], ["tcp:443"]], [["tag:server-prod-1"], ["tcp:22"]]]
+    error_message = "tag:ci-shop reaches more than port 22 of its server and port 443 of the Infisical server."
+  }
+  assert {
+    condition     = [for g in jsondecode(tailscale_acl.this.acl).grants : [g.dst, g.ip] if contains(g.src, "tag:ci-infra-plan")] == [[["tag:server-secrets-1"], ["tcp:443"]]]
+    error_message = "The infra plan runner reaches more than port 443 of the Infisical server."
+  }
+  assert {
+    condition     = length([for r in jsondecode(tailscale_acl.this.acl).ssh : r if contains(r.dst, "tag:server-secrets-1")]) == 0
+    error_message = "An SSH rule names the Infisical server's own tag, so a CI node may log in there."
+  }
+}
+
+run "rejects_an_app_on_the_infisical_server" {
+  command = plan
+  variables {
+    servers          = ["prod-1", "prod-2", "secrets-1"]
+    infisical_server = "secrets-1"
+    ci_apps          = { shop = { repo = "acme@11/shop@22", servers = ["secrets-1"] } }
+  }
+  expect_failures = [var.ci_apps]
+}
+
+run "rejects_an_infisical_server_that_does_not_exist" {
+  command = plan
+  variables {
+    infisical_server = "secrets-9"
+  }
+  expect_failures = [var.infisical_server]
 }

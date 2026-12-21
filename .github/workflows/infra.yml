@@ -33,6 +33,27 @@ on:
       tofu_version:
         type: string
         default: "1.13.11"
+      infisical_url:
+        description: >-
+          Infisical API URL. Empty means the caller's INFISICAL_API_URL variable,
+          and then Infisical Cloud. Any other URL makes the job join the tailnet
+          first, so it can reach a self-hosted Infisical there.
+        type: string
+        default: ""
+      plan_tailnet_tag:
+        description: Tag of the plan and drift runner on the tailnet, for a self-hosted Infisical.
+        type: string
+        default: tag:ci-infra-plan
+      apply_tailnet_tag:
+        description: Tag of the apply runner on the tailnet, for a self-hosted Infisical.
+        type: string
+        default: tag:ci-infra
+      replace_server:
+        description: >-
+          Name of a server to replace, with its tailnet key. Only for a manual
+          plan or apply. docs/host-replacement.md has the procedure.
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -43,6 +64,7 @@ defaults:
 env:
   TF_IN_AUTOMATION: "1"
   TF_INPUT: "0"
+  INFISICAL_URL: ${{ inputs.infisical_url || vars.INFISICAL_API_URL || 'https://app.infisical.com' }}
 
 jobs:
   check:
@@ -54,7 +76,19 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           EVENT: ${{ github.event_name }}
+          REPLACE: ${{ inputs.replace_server }}
         run: |
+          if [ -n "$REPLACE" ]; then
+            if ! [[ "$REPLACE" =~ ^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$ ]]; then
+              echo "::error::replace_server must be a server name from servers in terraform.tfvars."
+              exit 1
+            fi
+            # A replacement deletes a disk. Only a person may ask for one.
+            if [ "$EVENT" != workflow_dispatch ] || [ "$MODE" = drift ]; then
+              echo "::error::replace_server works only in a manual plan or apply."
+              exit 1
+            fi
+          fi
           case "$MODE" in
             plan|drift) ;;
             apply)
@@ -94,9 +128,19 @@ jobs:
           tofu_version: ${{ inputs.tofu_version }}
           tofu_wrapper: false
 
+      # A self-hosted Infisical listens on the tailnet only.
+      - name: Join the tailnet to reach a self-hosted Infisical
+        if: env.INFISICAL_URL != 'https://app.infisical.com'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_INFRA_PLAN_CLIENT_ID }}
+          audience: ${{ vars.TS_INFRA_PLAN_AUDIENCE }}
+          tags: ${{ inputs.plan_tailnet_tag }}
+
       - name: Fetch read-only provider credentials with GitHub OIDC
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
         with:
+          domain: ${{ env.INFISICAL_URL }}
           method: oidc
           identity-id: ${{ vars.INFISICAL_PLAN_IDENTITY_ID }}
           project-slug: ${{ vars.INFISICAL_PLAN_PROJECT }}
@@ -110,7 +154,14 @@ jobs:
       - name: Plan
         env:
           GITHUB_TOKEN: ${{ env.GITHUB_READ_TOKEN }}
-        run: tofu plan -input=false -lock=false
+          REPLACE: ${{ inputs.replace_server }}
+        run: |
+          args=()
+          if [ -n "$REPLACE" ]; then
+            args+=("-replace=module.server[\"$REPLACE\"].tailscale_tailnet_key.this")
+            args+=("-replace=module.server[\"$REPLACE\"].hcloud_server.this")
+          fi
+          tofu plan -input=false -lock=false "${args[@]}"
 
   drift:
     needs: check
@@ -141,9 +192,19 @@ jobs:
           tofu_version: ${{ inputs.tofu_version }}
           tofu_wrapper: false
 
+      # A self-hosted Infisical listens on the tailnet only.
+      - name: Join the tailnet to reach a self-hosted Infisical
+        if: env.INFISICAL_URL != 'https://app.infisical.com'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_INFRA_PLAN_CLIENT_ID }}
+          audience: ${{ vars.TS_INFRA_PLAN_AUDIENCE }}
+          tags: ${{ inputs.plan_tailnet_tag }}
+
       - name: Fetch read-only provider credentials with GitHub OIDC
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
         with:
+          domain: ${{ env.INFISICAL_URL }}
           method: oidc
           identity-id: ${{ vars.INFISICAL_PLAN_IDENTITY_ID }}
           project-slug: ${{ vars.INFISICAL_PLAN_PROJECT }}
@@ -213,9 +274,19 @@ jobs:
           tofu_version: ${{ inputs.tofu_version }}
           tofu_wrapper: false
 
+      # A self-hosted Infisical listens on the tailnet only.
+      - name: Join the tailnet to reach a self-hosted Infisical
+        if: env.INFISICAL_URL != 'https://app.infisical.com'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_INFRA_CLIENT_ID }}
+          audience: ${{ vars.TS_INFRA_AUDIENCE }}
+          tags: ${{ inputs.apply_tailnet_tag }}
+
       - name: Fetch provider credentials with GitHub OIDC
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
         with:
+          domain: ${{ env.INFISICAL_URL }}
           method: oidc
           identity-id: ${{ vars.INFISICAL_APPLY_IDENTITY_ID }}
           project-slug: ${{ vars.INFISICAL_APPLY_PROJECT }}
@@ -228,6 +299,12 @@ jobs:
       - name: Apply the reviewed code
         env:
           GITHUB_TOKEN: ${{ env.GITHUB_ADMIN_TOKEN }}
+          REPLACE: ${{ inputs.replace_server }}
         run: |
-          tofu plan -input=false -lock-timeout=5m -out=tfplan
+          args=()
+          if [ -n "$REPLACE" ]; then
+            args+=("-replace=module.server[\"$REPLACE\"].tailscale_tailnet_key.this")
+            args+=("-replace=module.server[\"$REPLACE\"].hcloud_server.this")
+          fi
+          tofu plan -input=false -lock-timeout=5m "${args[@]}" -out=tfplan
           tofu apply -input=false -lock-timeout=5m tfplan

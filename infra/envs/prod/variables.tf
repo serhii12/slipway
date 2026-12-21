@@ -34,6 +34,18 @@ variable "apps" {
   default = []
 }
 
+variable "infisical_server" {
+  description = "Name of the server in servers that runs a self-hosted Infisical. Empty means Infisical Cloud. No app may run there. See docs/self-hosted-infisical.md."
+  type        = string
+  default     = ""
+
+  # Its backup bucket is <prefix>-infisical, so no app may take that name.
+  validation {
+    condition     = var.infisical_server == "" || alltrue([for app in var.apps : app.name != "infisical"])
+    error_message = "An app named infisical would share the bucket of the self-hosted Infisical."
+  }
+}
+
 variable "operator_public_key" {
   description = "Public SSH key of the operator."
   type        = string

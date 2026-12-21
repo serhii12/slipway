@@ -30,23 +30,6 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    services:
-      source:
-        image: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
-        env:
-          POSTGRES_PASSWORD: drill
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 2s
-          --health-timeout 5s --health-retries 15
-      scratch:
-        image: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
-        env:
-          POSTGRES_PASSWORD: drill
-        ports: ["5433:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 2s
-          --health-timeout 5s --health-retries 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,10 +47,9 @@ jobs:
             --label org.opencontainers.image.licenses=Apache-2.0 \
             -t "$IMAGE" images/backup
 
-      - name: Test backup and drill inside the image
-        env:
-          SRC_PORT: "5432"
-          SCRATCH_PORT: "5433"
+      # Two apps on one shared Postgres, booted from templates/platform as on
+      # a server, each with its own roles, backup, bucket and age key.
+      - name: Test the shared Postgres, the backup and the drill inside the image
         run: BACKUP_IMAGE="$IMAGE" tests/backup-restore.sh
 
       - name: Push

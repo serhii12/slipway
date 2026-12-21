@@ -1,0 +1,6 @@
+# One file per server. Boot with: kamal accessory boot all -d prod-1
+accessories:
+  db:
+    host: prod-1
+  otel:
+    host: prod-1

@@ -1,0 +1,104 @@
+# Self-hosted Infisical for a Slipway platform, on a server of its own that
+# runs no app. It lives in the private infra repo under infisical/.
+# docs/self-hosted-infisical.md gives every step and the reasons.
+#
+# Kamal only boots and reboots these accessories. There is no app role, so
+# never run kamal deploy here.
+service: infisical
+# Kamal requires an image even when no app role uses it.
+image: <owner>/slipway-infisical
+
+ssh:
+  user: deploy
+
+registry:
+  server: ghcr.io
+  username: <owner>
+  password: [KAMAL_REGISTRY_PASSWORD]
+
+builder:
+  arch: amd64
+
+accessories:
+  # infisical-server. It listens on the server's loopback only. tailscale serve
+  # gives it HTTPS on the tailnet, so nothing on the internet can reach it.
+  server:
+    # Dependabot does not read Kamal files. Move this pin by hand, to a release
+    # that is at least 7 days old, after a backup (docs/self-hosted-infisical.md).
+    image: infisical/infisical:v0.167.26@sha256:373b80fd9fc34e813b569c5150968e0f30af691d8106855a33805cfbf321698b
+    host: <infisical-server>
+    port: "127.0.0.1:8080:8080"
+    env:
+      clear:
+        # Inside the container. The published port above keeps it on loopback.
+        HOST: 0.0.0.0
+        SITE_URL: https://<infisical-server>.<tailnet>.ts.net
+        HTTPS_ENABLED: "true"
+        REDIS_URL: redis://infisical-redis:6379
+        TELEMETRY_ENABLED: "false"
+      secret:
+        - ENCRYPTION_KEY
+        - AUTH_SECRET
+        - DB_CONNECTION_URI
+    options:
+      memory: 2g
+
+  # infisical-db. No port is published. Only Infisical and its backup use it,
+  # and this server runs nothing else, so the kamal network needs no TLS here.
+  db:
+    image: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    host: <infisical-server>
+    env:
+      clear:
+        POSTGRES_USER: infisical
+        POSTGRES_DB: infisical
+      secret:
+        - POSTGRES_PASSWORD
+    directories:
+      - data:/var/lib/postgresql
+    options:
+      memory: 1g
+      stop-timeout: 120
+
+  # infisical-redis. Infisical keeps its job queue and locks here, so keys
+  # must never be evicted, and the append-only file keeps them over a restart.
+  redis:
+    image: redis:8.8.6@sha256:ef1f11f58200523aa62f1838b1e8021d13f3a451dfaafc18623e9ba21008bbf4
+    host: <infisical-server>
+    cmd: redis-server --appendonly yes --maxmemory 200mb --maxmemory-policy noeviction
+    directories:
+      - data:/data
+    options:
+      memory: 256m
+
+  # infisical-backup: the Slipway backup image, as for any app.
+  backup:
+    # pin-slipway.sh writes the SHA and digest.
+    image: ghcr.io/<owner>/slipway-backup:<sha>
+    host: <infisical-server>
+    env:
+      clear:
+        APP: infisical
+        R2_BUCKET: <project>-prod-backups-infisical
+        # Keep the private half outside Infisical too. A restore of Infisical
+        # cannot read it from Infisical.
+        AGE_RECIPIENT: <age-public-key>
+        # Infisical migrates with knex, which records each migration here.
+        MIGRATIONS_SCHEMA: public
+        MIGRATIONS_TABLE: infisical_migrations
+        MIGRATIONS_COLUMN: id
+        RCLONE_CONFIG_R2_TYPE: s3
+        RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+        RCLONE_CONFIG_R2_ENDPOINT: https://<backup-account-id>.r2.cloudflarestorage.com
+        RCLONE_CONFIG_R2_REGION: auto
+        RCLONE_CONFIG_R2_ACL: private
+        RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
+      secret:
+        # infisical_backup, a read-only role. docs/self-hosted-infisical.md makes it.
+        - DATABASE_URL:BACKUP_DATABASE_URL
+        - RCLONE_CONFIG_R2_ACCESS_KEY_ID
+        - RCLONE_CONFIG_R2_SECRET_ACCESS_KEY
+        - HC_PING_URL
+        - HC_DRILL_URL
+    options:
+      memory: 128m

@@ -24,5 +24,7 @@ Plan rules:
 - One change per step, with the command and how to undo it.
 - After a Kamal upgrade, plan `kamal proxy reboot` once per server.
 - Replace a broken host. Do not repair it. Use `docs/host-replacement.md`.
+- A Postgres minor upgrade reboots `platform-db`, which stops the database of every app on that server. Plan it for a quiet hour, after a fresh dump of each app.
+- A self-hosted Infisical upgrade follows `docs/self-hosted-infisical.md`, section Upgrades.
 
 Stop and ask before any deploy, reboot, restore, payment or data delete.

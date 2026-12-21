@@ -66,7 +66,9 @@ jobs:
         run: scripts/check-pins.sh
 
       - name: shellcheck
-        run: shellcheck scripts/*.sh tests/*.sh images/backup/*.sh
+        run: |
+          shellcheck scripts/*.sh tests/*.sh images/backup/*.sh \
+            templates/platform/postgres/*.sh templates/service/.kamal/hooks/pre-deploy
 
       - name: hadolint
         run: hadolint images/backup/Dockerfile
@@ -86,6 +88,24 @@ jobs:
             echo "== $dir"
             (cd "$dir" && tofu init -backend=false -input=false >/dev/null && tofu validate && { [ ! -d tests ] || tofu test; })
           done
+
+  # The collector config of templates/platform, checked by the pinned image itself.
+  collector-config:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate templates/platform/otel/collector.yaml
+        run: |
+          image="$(grep -m1 -oE 'otel/opentelemetry-collector-contrib:[^ ]+@sha256:[0-9a-f]{64}' templates/platform/config/deploy.yml)"
+          docker run --rm -v /:/hostfs:ro \
+            -v "$PWD/templates/platform/otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+            -e OTEL_BACKEND_USER=u -e OTEL_BACKEND_TOKEN=t -e OTEL_BACKEND_ENDPOINT=https://otlp.example.com \
+            "$image" validate --config=/etc/otelcol-contrib/config.yaml
 
   script-tests:
     runs-on: ubuntu-24.04

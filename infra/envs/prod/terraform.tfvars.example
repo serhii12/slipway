@@ -1,10 +1,16 @@
 # Copy to terraform.tfvars and fill in. Nothing here is secret.
 # Keep the filled-in copy in a private fork or a private infra repo.
 
-# cx33 is the target. Use cpx22 while Hetzner lists CX types as not available.
+# On 20 Dec 2026 Hetzner listed every CX type, CX33 and CX43 too, as not
+# available. cpx22 (2 vCPU, 4 GB) costs EUR 16.49 a month in hel1 and EUR 19.49
+# in nbg1, before VAT and the EUR 0.50 IPv4. docs/design.md has the sizing.
 servers = {
-  "prod-1" = { server_type = "cx33", location = "nbg1" }
+  "prod-1" = { server_type = "cpx22", location = "hel1" }
 }
+
+# Only for a self-hosted Infisical: a server from servers that runs it and
+# no app. Leave it empty for Infisical Cloud. docs/self-hosted-infisical.md.
+infisical_server = ""
 
 # Only for OpenSSH when Tailscale SSH is off. CI logs in with Tailscale SSH and has no key.
 operator_public_key = "ssh-ed25519 AAAA... operator"

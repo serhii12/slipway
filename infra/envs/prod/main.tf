@@ -78,6 +78,7 @@ module "tailnet" {
   dev_tag                   = var.tailscale_tags.dev
   ci_apps                   = local.ci_apps
   slipway_repo              = var.slipway_repo
+  infisical_server          = var.infisical_server
   overwrite_existing_policy = var.overwrite_existing_tailnet_policy
 }
 
@@ -110,10 +111,11 @@ module "dns" {
 }
 
 # One bucket per app, so each app's R2 token, scoped to its bucket, can
-# neither read nor plant another app's dumps.
+# neither read nor plant another app's dumps. A self-hosted Infisical has a
+# bucket of its own in the same way.
 module "backups" {
   source   = "../../modules/r2-backups"
-  for_each = toset([for app in var.apps : app.name])
+  for_each = toset(concat([for app in var.apps : app.name], var.infisical_server != "" ? ["infisical"] : []))
 
   account_id  = var.cloudflare_backup_account_id
   bucket_name = "${var.backup_bucket_prefix}-${each.key}"

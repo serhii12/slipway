@@ -14,7 +14,7 @@ Work from the outside in. Stop at the first layer that fails.
 2. Last deploy run: `gh run view <id> --log-failed`. Name the step that failed.
 3. Proxy: `kamal proxy details`.
 4. App container: `kamal app details`, then `kamal app logs --lines 200`.
-5. Database: `kamal accessory details db`, then `kamal accessory logs db --lines 100`.
+5. Database: the shared Postgres of the server is `platform-db`, in the infra repo's `platform/`. There run `kamal accessory details db -d <server>`, then `kamal accessory logs db -d <server> --lines 100`. A slow query of another app on the same server shows here too.
 6. Backup: `kamal accessory details backup`. It shows `unhealthy` when no backup succeeded for 26 hours. Then `kamal accessory logs backup --lines 100`.
 
 Report three lists: declared (config and code), observed (command output with the time in UTC), and unknown.

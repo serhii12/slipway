@@ -27,6 +27,13 @@ on:
         description: Infisical environment slug.
         type: string
         default: prod
+      infisical_url:
+        description: >-
+          Infisical API URL. Empty means the caller's INFISICAL_API_URL variable,
+          and then Infisical Cloud. A self-hosted Infisical on the tailnet works,
+          because the job joins the tailnet first.
+        type: string
+        default: ""
       secret_path:
         description: Infisical folder with the app secrets, in the project that INFISICAL_PROJECT names.
         type: string
@@ -316,6 +323,7 @@ jobs:
         if: steps.tip.outputs.skip != 'true'
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
         with:
+          domain: ${{ inputs.infisical_url || vars.INFISICAL_API_URL || 'https://app.infisical.com' }}
           method: oidc
           identity-id: ${{ vars.INFISICAL_IDENTITY_ID }}
           project-slug: ${{ vars.INFISICAL_PROJECT }}

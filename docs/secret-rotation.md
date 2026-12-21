@@ -19,11 +19,23 @@ Only the app's deploy identity can read this project.
 
 | Secret | Owner | Scope | Rotate by |
 |---|---|---|---|
-| `DATABASE_URL` | app owner | the app role on `<app>-db` | 180 days after creation |
-| `POSTGRES_PASSWORD` | app owner | the database superuser on `<app>-db` | 180 days after creation |
+| `DATABASE_URL` | app owner | `<db>_app` on `platform-db`: rows of the app's own database only | 180 days after creation |
+| `MIGRATE_DATABASE_URL` | app owner | `<db>_owner` on `platform-db`: owns the app's database and schema. Only the pre-deploy hook reads it. | 180 days after creation |
+| `BACKUP_DATABASE_URL` | app owner | `<db>_backup` on `platform-db`: reads the app's own database only | 180 days after creation |
 | `CLOUDFLARE_ORIGIN_CERT`, `CLOUDFLARE_ORIGIN_KEY` | platform owner | TLS between Cloudflare and kamal-proxy for the zone | 30 days before the certificate expires |
 | `RCLONE_CONFIG_R2_ACCESS_KEY_ID`, `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` | platform owner | object read and write on the bucket `<prefix>-<app>` only | 90 days after creation |
 | `HC_PING_URL`, `HC_DRILL_URL` | app owner | one Healthchecks.io check each | only after a leak |
+
+Each URL is `postgres://<role>:<password>@platform-db:5432/<db>?sslmode=require`. `<db>` is the app name with dashes changed to underscores. Each password is at least 24 characters from `A-Z a-z 0-9 . _ ~ -`. `openssl rand -hex 32` makes one. `scripts/app-database.sh` refuses other characters, because they would need escaping.
+
+## Platform service secrets, Infisical project `slipway-platform`
+
+People read this project with the Infisical CLI. No machine identity reads it, so it costs no identity.
+
+| Secret | Owner | Scope | Rotate by |
+|---|---|---|---|
+| `POSTGRES_PASSWORD` | platform owner | the superuser of `platform-db` on every server. `pg_hba.conf` refuses every network login as the superuser, so it works on no connection. | only after a leak |
+| `OTEL_BACKEND_USER`, `OTEL_BACKEND_TOKEN` | platform owner | write to the telemetry backend | 365 days after creation |
 
 ## Drill secret, Infisical project `<app>-drill`
 
@@ -70,9 +82,16 @@ The infra plan identity reads this project from any ref of the infra repo, pull 
 
 ### A database password
 
-1. Create a new password.
-2. On the server, run `ALTER ROLE <role> PASSWORD '<new>'` in `<app>-db`.
-3. Update `DATABASE_URL` (or `POSTGRES_PASSWORD`) in Infisical.
+The app's open connections keep working after a password change, because Postgres checks the password only when a connection opens. New connections fail from step 3 until the app has the new URL in step 4. Keep the steps close together.
+
+1. Create a new password: `openssl rand -hex 32`.
+2. Update the URL in the Infisical project `<app>`: `DATABASE_URL`, `MIGRATE_DATABASE_URL` or `BACKUP_DATABASE_URL`.
+3. From a Slipway checkout on the tailnet, set the passwords on the server. The script sets all three from the URLs, so the unchanged ones stay the same.
+
+   ```sh
+   DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>
+   ```
+
 4. Re-run the last deploy workflow. The app reads the new URL.
 5. From the app repo, reboot the backup accessory. Accessories read new env only on reboot. Kamal logs in to GHCR first, so give it a token with `read:packages`, then log out.
 

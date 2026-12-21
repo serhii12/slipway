@@ -1,6 +1,8 @@
 # Reusable monthly restore drill. It restores the newest dump of one app
 # into a throwaway Postgres on the app's server and compares it with the
-# receipt. A backup counts only after this passes.
+# receipt. A backup counts only after this passes. The throwaway Postgres
+# is never the server's shared platform-db, so a drill cannot touch any
+# app's live data.
 name: restore-drill
 
 on:
@@ -21,6 +23,13 @@ on:
         description: Infisical environment slug.
         type: string
         default: prod
+      infisical_url:
+        description: >-
+          Infisical API URL. Empty means the caller's INFISICAL_API_URL variable,
+          and then Infisical Cloud. A self-hosted Infisical on the tailnet works,
+          because the job joins the tailnet first.
+        type: string
+        default: ""
       secret_path:
         description: Infisical folder with AGE_IDENTITY, in the project that INFISICAL_DRILL_PROJECT names.
         type: string
@@ -82,6 +91,7 @@ jobs:
       - name: Fetch the age identity
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
         with:
+          domain: ${{ inputs.infisical_url || vars.INFISICAL_API_URL || 'https://app.infisical.com' }}
           method: oidc
           identity-id: ${{ vars.INFISICAL_DRILL_IDENTITY_ID }}
           project-slug: ${{ vars.INFISICAL_DRILL_PROJECT }}
@@ -123,9 +133,12 @@ jobs:
           docker network create --internal --label "slipway.drill=$APP" "$SCRATCH" >/dev/null
           # If the runner dies before cleanup, timeout stops Postgres (SIGINT is
           # its fast shutdown) and --rm deletes the container and its volume.
+          # pg_restore --single-transaction holds a lock on every table and index
+          # until it commits. A dump of 3,000 tables ran out of the default lock table.
           docker run -d --rm --name "$SCRATCH" --network "$SCRATCH" --label "slipway.drill=$APP" \
             -e POSTGRES_PASSWORD="$password" --entrypoint timeout \
-            "$SCRATCH_IMAGE" -s INT -k 60 2700 docker-entrypoint.sh postgres >/dev/null
+            "$SCRATCH_IMAGE" -s INT -k 60 2700 docker-entrypoint.sh postgres \
+            -c max_locks_per_transaction=1024 >/dev/null
           docker network connect "$SCRATCH" "$APP-backup"
           printf '%s\n' "$AGE_IDENTITY" \
             | docker exec -i -e SCRATCH="$SCRATCH" -e PGPASSWORD="$password" \

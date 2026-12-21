@@ -52,6 +52,36 @@ variable "ci_apps" {
     condition     = alltrue([for app, cfg in var.ci_apps : length(cfg.servers) > 0 && alltrue([for s in cfg.servers : contains(var.servers, s)])])
     error_message = "Each app needs at least one server, and every server must be in servers."
   }
+
+  # An app's CI is root on the app's server, through the docker group. On the
+  # Infisical server it could read every app's secrets.
+  validation {
+    condition     = alltrue([for app, cfg in var.ci_apps : !contains(cfg.servers, var.infisical_server)])
+    error_message = "No app may run on the server of the self-hosted Infisical."
+  }
+}
+
+variable "infisical_server" {
+  description = "Name of the server that runs a self-hosted Infisical. Empty means Infisical Cloud. docs/self-hosted-infisical.md."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.infisical_server == "" || contains(var.servers, var.infisical_server)
+    error_message = "infisical_server must be one of servers."
+  }
+}
+
+variable "infra_ci_tag" {
+  description = "Tag of the infra apply runner when it joins the tailnet to reach a self-hosted Infisical."
+  type        = string
+  default     = "tag:ci-infra"
+}
+
+variable "infra_plan_ci_tag" {
+  description = "Tag of the infra plan and drift runner when it joins the tailnet to reach a self-hosted Infisical."
+  type        = string
+  default     = "tag:ci-infra-plan"
 }
 
 variable "slipway_repo" {

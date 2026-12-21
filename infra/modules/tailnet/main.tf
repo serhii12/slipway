@@ -12,7 +12,14 @@ locals {
   # The infra identity holds infra_tag and so may mint keys for the tags it
   # owns. No device carries infra_tag, and no device tag owns another tag,
   # so a server or a CI node can never claim another server's tag.
-  managed_tags = concat([var.server_tag], values(local.server_tags), values(local.ci_tags))
+  infra_ci_tags = [var.infra_ci_tag, var.infra_plan_ci_tag]
+  managed_tags  = concat([var.server_tag], values(local.server_tags), values(local.ci_tags), local.infra_ci_tags)
+
+  # A self-hosted Infisical listens on its server's tailnet address only. Every
+  # runner that reads secrets joins the tailnet first, and servers may read too.
+  infisical         = var.infisical_server != ""
+  infisical_tag     = local.infisical ? local.server_tags[var.infisical_server] : ""
+  infisical_readers = concat(values(local.ci_tags), local.infra_ci_tags, [var.server_tag])
 
   policy = {
     tagOwners = merge(
@@ -33,6 +40,9 @@ locals {
         # Coding agents work on dev boxes only, so a prompt injection cannot reach production.
         { src = [var.agent_tag], dst = [var.dev_tag], ip = ["*"] },
       ],
+      local.infisical ? [
+        { src = concat(["autogroup:admin"], local.infisical_readers), dst = [local.infisical_tag], ip = ["tcp:443"] },
+      ] : [],
       [for app, cfg in var.ci_apps : {
         src = [local.ci_tags[app]]
         dst = [for s in cfg.servers : local.server_tags[s]]
@@ -76,6 +86,16 @@ locals {
           ["${var.dev_tag}:22"],
         )
       }],
+      local.infisical ? [for tag in local.infra_ci_tags : {
+        src    = tag
+        accept = ["${local.infisical_tag}:443"]
+        deny   = [for s in var.servers : "${local.server_tags[s]}:22"]
+      }] : [],
+      local.infisical ? [for app, _ in var.ci_apps : {
+        src    = local.ci_tags[app]
+        accept = ["${local.infisical_tag}:443"]
+        deny   = ["${local.infisical_tag}:22", "${local.infisical_tag}:5432"]
+      }] : [],
     )
 
     sshTests = [for app, cfg in var.ci_apps : {

@@ -19,6 +19,8 @@ Stop and ask the owner before a deploy, a rollback, a restore, a reboot, a payme
 - Move a pin only to a release that is at least 7 days old, the Dependabot cooldown. `scripts/check-pins.sh` must pass.
 - Every trust rule names a repo by its immutable IDs, `OWNER@OWNER_ID/REPO@REPO_ID`. Never use a wildcard in the owner or repo part.
 - Give each app and each infra role its own credentials. No credential may reach another app or the platform.
+- One repo per app. Never add a trust rule that lets one repo act for two apps.
+- An app gets a database and roles on the server's shared Postgres through `scripts/app-database.sh` only. No role of one app may log in to the database of another.
 - Put no secret value in the repo. Example files use `<...>` placeholders.
 - Hardcode no account. Owners, names, tags and IDs come from inputs, variables or example files.
 - Comments say why, never what.
@@ -31,15 +33,16 @@ Stop and ask the owner before a deploy, a rollback, a restore, a reboot, a payme
 actionlint -ignore 'unexpected key "queue" for "concurrency" section' \
   .github/workflows/*.yml templates/*/.github/workflows/*.yml
 zizmor --offline .github/workflows/
-shellcheck scripts/*.sh tests/*.sh images/backup/*.sh
+shellcheck scripts/*.sh tests/*.sh images/backup/*.sh \
+  templates/platform/postgres/*.sh templates/service/.kamal/hooks/pre-deploy
 hadolint images/backup/Dockerfile
 scripts/check-pins.sh
 tofu fmt -check -recursive infra
 for d in infra/envs/* infra/modules/*; do (cd "$d" && tofu init -backend=false >/dev/null && tofu validate && { [ ! -d tests ] || tofu test; }); done
 tests/pin-slipway.sh
 tests/rollback-guard.sh
-SRC_PORT=5432 SCRATCH_PORT=5433 tests/backup-restore.sh
+docker build -t slipway-backup:test images/backup && BACKUP_IMAGE=slipway-backup:test tests/backup-restore.sh
 gitleaks git --redact .
 ```
 
-`tests/backup-restore.sh` drops the `postgres` database on the scratch server. Point it only at a throwaway server.
+`tests/backup-restore.sh` needs Docker. It starts its own shared Postgres, scratch Postgres and network, and removes them at the end.
