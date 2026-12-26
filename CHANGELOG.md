@@ -6,7 +6,7 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 
 ### Changes that need action
 
-- App names must not end in `-app`, `-owner` or `-backup`. `scripts/app-database.sh` and the rollback workflow refuse such a name. The group role of such an app has the name of a login role of another app.
+- App names must not end in `-app`, `-owner` or `-backup`. `scripts/app-database.sh` and the deploy, rollback and drill workflows refuse such a name. The group role of such an app has the name of a login role of another app.
 - `scripts/app-database.sh` sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app`. They apply at the next run of the script, to new connections. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. Pass the same flags on every run, in a password rotation too. A run without them sets the defaults again. `0` turns one off.
 - The nightly backup of each app starts up to 30 minutes after 03:00 UTC. The delay comes from the app name. Run a backup by hand with `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`.
 - `scripts/pin-slipway.sh` refuses a full SHA that is not a commit on the default branch of the Slipway repo. `--allow-unmerged` skips the check.
@@ -24,6 +24,17 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 - Removing an app from `apps` no longer fails. It deletes the app's DNS record and its Tailscale identity, and it forgets the backup bucket. To cut off only the CI, set `"ci_enabled": false`. See [docs/retire-an-app.md](docs/retire-an-app.md).
 - `scripts/pin-slipway.sh` and `scripts/check-pins.sh` need bash 4 or newer, and say so. On macOS, run `brew install bash`.
 - The pre-deploy hook template caps the migration container at 512 MB and gives it a writable `/tmp`. Copy the new hook to get both. Raise `migrate_memory` if a migration exits with 137. The `/tmp` is `noexec`.
+- Breaking: the `app` input of the deploy workflow must equal `service` in `config/deploy.yml`. `service` must be plain text, not ERB. The deploy stops otherwise.
+- Breaking: the secrets file of the platform template is `.kamal/secrets-common` now. With `-d <server>`, Kamal does not read `.kamal/secrets`. In the infra repo, run `git mv platform/.kamal/secrets platform/.kamal/secrets-common`.
+- Breaking: with `attest: false`, every deploy run builds the image again. A re-run puts a new digest under the same tag.
+- With `attest: true`, a deploy reuses the image of its commit when the provenance verifies. If the image exists and does not verify, the deploy stops. Deploy a newer commit, or have the owner delete that image version in GHCR.
+- The smoke test and the live check of the deploy need a 200 on `/up`. They accepted a redirect before.
+- Copy `templates/service/.github/workflows/deploy.yml` again to get manual runs with `sha` and `first_deploy`. [docs/host-replacement.md](docs/host-replacement.md) needs them. Keep your own values.
+- The scratch Postgres of the drill has a cap of 512 MB and 1 CPU. Raise `scratch_memory` or `scratch_cpus` if a drill of a large database fails or is slow.
+- A drill waits up to 20 minutes for another drill on the same server, then it fails. Give each app its own hour in `restore-drill.yml`.
+- The rollback guard refuses more migrations: `SET NOT NULL`, a new `NOT NULL` column, a new constraint, a unique index, and the same helpers of Rails and Alembic. It needs bash 4 or newer.
+- An app must not migrate at start on the server, because `<db>_app` has no DDL rights. See [README.md](README.md#adopt-slipway-in-a-new-service).
+- Apps that use node-postgres need `?uselibpqcompat=true&sslmode=require` in `DATABASE_URL` and `MIGRATE_DATABASE_URL`.
 
 ### Move an infra repo to this version
 
@@ -72,6 +83,14 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - The rollback workflow accepted a redirect on `/up`. It needs a 200 now. Its live check stops after five minutes even when every request hangs, and a transfer that fails after the headers no longer counts.
 - The backup image workflow took the image digest from a read of the tag after the push. The digest is the one of the local image now, and the registry must agree.
 - `tests/pin-slipway.sh` and `tests/backup-restore.sh` run on macOS.
+- Kamal refused every image of the deploy workflow, because the image had no `service` label. The build sets it now.
+- The deploy workflow took the image digest from a read of the tag after the push. The digest is the one of the local image now, and the registry must agree.
+- The live check of the deploy stops after five minutes even when every request hangs. A transfer that fails after the headers no longer counts.
+- The drill and [docs/restore.md](docs/restore.md) restore with `--exit-on-error`, not `--single-transaction`. A schema with thousands of tables ran out of locks.
+- [docs/restore.md](docs/restore.md) keeps the maintenance page up during the swap, and boots the app with its secrets and the live SHA.
+- `kamal registry logout` for the platform service has `-d <server>` in the docs.
+- The rollback guard skipped a migration with a special character in its path, and one with the same text as another. It checks both now, and it refuses when git fails.
+- The backup image build retries a failed download.
 
 ### Added
 
@@ -82,6 +101,10 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - `delete_protection` per server and `ci_enabled` per app.
 - `infra_ci` and `infra_plan_ci` in `tailscale_tags`, for a self-hosted Infisical.
 - [docs/retire-an-app.md](docs/retire-an-app.md) cuts off an app's CI, or retires the app and keeps its backups.
+- The deploy input `sha` deploys one chosen commit of the default branch.
+- The drill inputs `scratch_memory` and `scratch_cpus`.
+- `tests/deploy-image.sh` runs the image steps of the deploy workflow against a local registry. CI runs it.
+- `tests/e2e/` runs the whole kit once on a local OrbStack machine. CI does not run it.
 - CI runs zizmor on the workflows.
 - `tests/app-database.sh` tests the name, URL and flag checks of `scripts/app-database.sh` without Docker.
 - The service template explains when `max(MIGRATIONS_COLUMN)` gives a wrong answer.
