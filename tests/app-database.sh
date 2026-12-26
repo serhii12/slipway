@@ -90,6 +90,10 @@ done
 refused "name is not lowercase letters" shop DATABASE_URL="$good&%68ost=other-db"
 refused "name is not lowercase letters" shop DATABASE_URL="$good&host"
 refused "sslmode more than once" shop DATABASE_URL="$good&sslmode=disable"
+# libpq reads past a newline in a value. The check must not stop there.
+for gap in $'\n' $'\r' ' ' $'\t'; do
+  refused "is not postgres://" shop DATABASE_URL="$good&application_name=a$gap&host=other-db&sslmode=disable"
+done
 refused "has no sslmode=require" shop DATABASE_URL="${good%\?*}?sslmode=disable"
 accepted shop DATABASE_URL="$good&connection_limit=5&schema=public"
 pass "refuses a query parameter that replaces the host, port, user, database or sslmode"

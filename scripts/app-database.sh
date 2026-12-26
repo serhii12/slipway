@@ -85,7 +85,9 @@ host_port="" owner_pw="" app_pw="" backup_pw=""
 parse() {
   local name="$1" role="$2" var="$3" url="${!1:-}"
   [ -n "$url" ] || die "$name is empty. Run this under infisical run for the project of $app."
-  local re='^postgres(ql)?://([a-z0-9_]+):([A-Za-z0-9._~-]+)@([A-Za-z0-9.-]+)(:[0-9]+)?/([a-z0-9_]+)\?(.*)$'
+  # No control character or space in the query: read stops at a newline, and
+  # libpq does not, so the loop below would miss what comes after it.
+  local re='^postgres(ql)?://([a-z0-9_]+):([A-Za-z0-9._~-]+)@([A-Za-z0-9.-]+)(:[0-9]+)?/([a-z0-9_]+)\?([^[:cntrl:][:space:]]*)$'
   [[ "$url" =~ $re ]] || die "$name is not postgres://<role>:<password>@<host>:<port>/<db>?sslmode=require with the allowed password characters."
   local user="${BASH_REMATCH[2]}" pass="${BASH_REMATCH[3]}" hp="${BASH_REMATCH[4]}${BASH_REMATCH[5]:-:5432}" dbname="${BASH_REMATCH[6]}" query="${BASH_REMATCH[7]}"
   [ "$user" = "$role" ] || die "$name logs in as $user. It must log in as $role."
