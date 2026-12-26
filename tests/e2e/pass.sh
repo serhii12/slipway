@@ -13,7 +13,6 @@ export BUNDLE_GEMFILE=/w/.slipway/kamal/Gemfile BUNDLE_PATH=/gems BUNDLE_FROZEN=
 export PATH="/w/bin:$PATH"
 
 ok() { echo "ok   - $*"; }
-bug() { echo "BUG  - $*"; }
 fail() { echo "FAIL - $*" >&2; exit 1; }
 # Sets rc. bash ignores set -e in a command that sits left of || or in an if,
 # so the subshell runs on its own line. Never call this in a condition.
@@ -87,10 +86,6 @@ render_platform() {
   cp -R /slipway/templates/platform /w/platform
   sed -i -e 's/<owner>/e2e/' -e "s/server: ghcr.io/server: $REG/" \
     -e "s#OTEL_BACKEND_ENDPOINT: .*#OTEL_BACKEND_ENDPOINT: $PINGS/otlp#" /w/platform/config/deploy.yml
-  if [ ! -e /w/platform/.kamal/secrets-common ] && [ ! -e /w/platform/.kamal/secrets.prod-1 ]; then
-    bug "templates/platform/.kamal/secrets: Kamal ignores this name with -d <server>. The pass renames it to secrets-common."
-    mv /w/platform/.kamal/secrets /w/platform/.kamal/secrets-common
-  fi
   (cd /w/platform && git init -q . && git add -A && git commit -qm platform)
   echo "export KAMAL_REGISTRY_PASSWORD=e2epassword POSTGRES_PASSWORD=$(openssl rand -hex 32) OTEL_BACKEND_USER=u OTEL_BACKEND_TOKEN=t" >/w/platform.env
 }
@@ -203,7 +198,7 @@ drill() ( # drill APP
 )
 code() { curl -s -m 5 -o /dev/null -w '%{http_code}' "https://$1.e2e.test/version.json" || true; }
 
-# docs/restore.md, by hand. Steps 9 and 12 differ from the document. The README of this folder tells why.
+# docs/restore.md, by hand.
 restore() ( # restore APP SHA
   set -eo pipefail
   APP="$1" DB="${1//-/_}" sha="$2"

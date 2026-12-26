@@ -11,8 +11,10 @@
    tests/e2e/run.sh
    ```
 
-3. Read each `ok`, `BUG` and `FAIL` line. `BUG` marks a known fault that the pass works around. `FAIL` stops the pass.
+3. Read each `ok` and `FAIL` line. `FAIL` stops the pass.
 4. Delete the machine and the containers with the commands that the script prints. The script never deletes an earlier run. It stops and prints the same commands.
+
+CI does not run this pass. It needs OrbStack, which a GitHub runner does not have. Run it by hand after a change to a workflow, a template or cloud-init.
 
 ## What it does
 
@@ -39,9 +41,6 @@
 ## Where it differs from the documents
 
 - It removes the two `tailscale` lines that need a tailnet from cloud-init, and adds `openssh-server`.
-- It renames `.kamal/secrets` of the platform to `secrets-common`. Kamal reads only that name and `secrets.<server>` when a destination is set.
-- The app URLs have `uselibpqcompat=true`, because node-postgres reads `sslmode=require` as `verify-full`.
-- The restore stops the app with `docker stop`, not `kamal app stop`, which removes the app from the proxy and its maintenance page. It boots with the secrets and `--version`.
 
 ## What it does not cover
 
