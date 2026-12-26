@@ -12,6 +12,11 @@ set -euo pipefail
 # "migrate", "bin/rails db:migrate" or "npx prisma migrate deploy".
 migrate_command="<migrate-command>"
 
+# The migration runs on the server that every app shares. Without a cap, one
+# that loads a whole table could make the kernel kill another app or Postgres.
+# Files in /tmp count toward it. Raise it if a migration exits with 137.
+migrate_memory=512m
+
 if [ "${KAMAL_COMMAND:-}" = rollback ]; then
   echo "pre-deploy: rollback, so no migration. A rollback restores code only."
   exit 0
@@ -41,6 +46,9 @@ install -m 0700 -d ~/.ssh
 ssh-keygen -F "$host" >/dev/null 2>&1 || ssh-keyscan -T 15 "$host" >>~/.ssh/known_hosts 2>/dev/null
 
 echo "pre-deploy: migrating with $image:$KAMAL_VERSION on $host"
+# Migration tools often write a cache or a lock file, and the root is read-only.
+# Docker mounts this /tmp noexec. Use --tmpfs /tmp:exec if a tool runs a file from it.
 DATABASE_URL="$MIGRATE_DATABASE_URL" DOCKER_HOST="ssh://$user@$host" docker run --rm --network kamal \
+  --memory "$migrate_memory" --tmpfs /tmp \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
   -e DATABASE_URL "$image:$KAMAL_VERSION" "${cmd[@]}"

@@ -13,7 +13,7 @@ WARNING: Replacing a server deletes its disk. The shared Postgres on it holds th
 1. For each app on the server, take a fresh dump.
 
    ```sh
-   ssh deploy@<server> docker exec <app>-backup /backup.sh
+   ssh deploy@<server> docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh
    ```
 
 2. Write down each app on the server and its last live SHA. The `release-check` skill gives the SHA.
@@ -50,7 +50,7 @@ WARNING: Replacing a server deletes its disk. The shared Postgres on it holds th
    kamal registry logout
    ```
 
-7. For each app, from a Slipway checkout, make its empty database and roles.
+7. For each app, from a Slipway checkout, make its empty database and roles. If the app has its own `--statement-timeout`, `--idle-in-transaction-timeout` or `--connection-limit`, pass the same flags here. A run without them sets the defaults again.
 
    ```sh
    DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>

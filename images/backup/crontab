@@ -1,2 +1,3 @@
 # UTC. supercronic passes the container environment to the job.
+# backup.sh first waits a fixed time per app, up to BACKUP_JITTER_SECONDS.
 0 3 * * * /backup.sh

@@ -116,6 +116,12 @@ jobs:
             echo "::error::app must be lowercase letters, digits and dashes, and start with a letter."
             exit 1
           fi
+          # The shared Postgres roles are <db>_app, <db>_owner and <db>_backup, so
+          # these endings would give two apps the same role name.
+          if [[ "$APP" =~ -(app|owner|backup)$ ]]; then
+            echo "::error::app must not end in -app, -owner or -backup. Those endings collide with the Postgres roles of another app."
+            exit 1
+          fi
           if ! [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::sha must be a full 40-character commit SHA."
             exit 1
@@ -223,9 +229,15 @@ jobs:
 
       - name: Prove the SHA is live on the public URL
         run: |
-          for _ in $(seq 1 60); do
-            LIVE="$(curl -fsS "$APP_URL/version.json" | jq -r .sha || true)"
-            if [ "$LIVE" = "$TARGET" ] && curl -fsS "$APP_URL/up" >/dev/null; then
+          # curl -f accepts a redirect, so compare the status itself. curl prints
+          # the status even when the transfer fails after the headers, so its
+          # exit code counts too. A deadline, not a count, keeps this at five
+          # minutes when every request hangs: a round takes 25 seconds at most.
+          SECONDS=0
+          while [ "$SECONDS" -lt 275 ]; do
+            LIVE="$(curl -fsS -m 10 "$APP_URL/version.json" | jq -r .sha)" || LIVE=""
+            if [ "$LIVE" = "$TARGET" ] \
+              && UP="$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$APP_URL/up")" && [ "$UP" = 200 ]; then
               echo "Live after rollback: $TARGET"
               exit 0
             fi

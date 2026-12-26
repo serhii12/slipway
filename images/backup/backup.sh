@@ -8,6 +8,7 @@ MIGRATIONS_SCHEMA="${MIGRATIONS_SCHEMA:-public}"
 MIGRATIONS_TABLE="${MIGRATIONS_TABLE:-schema_migrations}"
 MIGRATIONS_COLUMN="${MIGRATIONS_COLUMN:-id}"
 HEALTH_FILE="${HEALTH_FILE:-/tmp/slipway-last-backup}"
+BACKUP_JITTER_SECONDS="${BACKUP_JITTER_SECONDS:-1800}"
 
 # A write to a dead psql must fail this run with a /fail ping, not kill it silently.
 trap '' PIPE
@@ -41,6 +42,22 @@ dump_with_receipt() {
     echo "Warning: $MIGRATIONS_SCHEMA.$MIGRATIONS_TABLE is empty. The drill refuses this dump until a migration has run." >&2
   fi
 }
+
+# Every app on a server has the same crontab and the same Postgres, so the
+# dumps would all start at once. The delay comes from the app name, so an app
+# starts at the same time each night and its dumps stay 24 hours apart.
+# A typo in the setting must not cost a backup. Two hours at most: a longer
+# delay could run into the next night or past the age limit of the drill.
+if ! [[ "$BACKUP_JITTER_SECONDS" =~ ^[0-9]{1,4}$ ]] || (( 10#$BACKUP_JITTER_SECONDS > 7200 )); then
+  echo "Warning: BACKUP_JITTER_SECONDS is not a number of seconds from 0 to 7200. Using 1800." >&2
+  BACKUP_JITTER_SECONDS=1800
+fi
+if (( 10#$BACKUP_JITTER_SECONDS > 0 )); then
+  sum="$(printf '%s' "$APP" | cksum)"
+  delay=$(( ${sum%% *} % 10#$BACKUP_JITTER_SECONDS ))
+  echo "Waiting $delay s before the backup of $APP. BACKUP_JITTER_SECONDS=0 turns this off."
+  sleep "$delay"
+fi
 
 hc /start
 STAMP="$(date -u +%Y-%m-%dT%H%MZ)"

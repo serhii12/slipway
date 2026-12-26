@@ -9,6 +9,8 @@
 #   Each action      every use of one action names the same SHA.
 set -euo pipefail
 
+[ "${BASH_VERSINFO[0]}" -ge 4 ] || { echo "check-pins: needs bash 4 or newer, this is $BASH_VERSION. On macOS, run: brew install bash" >&2; exit 2; }
+
 cd "$(dirname "$0")/.."
 bad=0
 err() { echo "check-pins: $*" >&2; bad=1; }

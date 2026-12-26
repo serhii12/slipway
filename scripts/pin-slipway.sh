@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Usage: pin-slipway.sh [--write] [--repo OWNER/REPO] [--url GIT_URL] [--no-image-check] REF [DIR]
+# Usage: pin-slipway.sh [--write] [--repo OWNER/REPO] [--url GIT_URL] [--no-image-check]
+#          [--allow-unmerged] REF [DIR]
 #
 # Pins a service repo or an infra repo to one Slipway commit.
 #   REF   a tag, a branch or a full commit SHA of the Slipway repo.
 #   DIR   the repo to change (default: the current folder).
 #
-# It resolves REF to a full SHA with git ls-remote, then rewrites:
+# It resolves REF to a full SHA with git ls-remote. When REF is a SHA already,
+# it must be a commit on the default branch of the Slipway repo.
+# --allow-unmerged skips that check with a warning. Then it rewrites:
 #   uses: <owner>/slipway/.github/workflows/X.yml@<full-sha>   (or an older SHA)
 #   ghcr.io/<owner>/slipway-backup:<sha>                         (tag plus digest)
 #   git::https://github.com/<owner>/slipway.git//infra/...?ref=<full-sha>
@@ -14,10 +17,18 @@
 # It prints a diff and changes nothing unless you pass --write.
 set -euo pipefail
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+[ "${BASH_VERSINFO[0]}" -ge 4 ] || { echo "pin-slipway: needs bash 4 or newer, this is $BASH_VERSION. On macOS, run: brew install bash" >&2; exit 2; }
+
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+
+# A git hook exports GIT_DIR and its like. They win over git -C, so the
+# default-branch check below would read the caller's repo, not the Slipway one.
+# shellcheck disable=SC2046 # one variable name per word
+unset $(git rev-parse --local-env-vars)
 
 write=false
 check_image=true
+allow_unmerged=false
 repo=""
 url=""
 args=()
@@ -25,6 +36,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --write) write=true ;;
     --no-image-check) check_image=false ;;
+    --allow-unmerged) allow_unmerged=true ;;
     --repo) repo="${2:?--repo needs OWNER/REPO}"; shift ;;
     --url) url="${2:?--url needs a git URL}"; shift ;;
     -h|--help) usage 0 ;;
@@ -66,6 +78,32 @@ url="${url:-https://github.com/$repo}"
 
 if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
   sha="$ref"
+  # GitHub serves a commit of a fork under the parent repo's name too, so a SHA
+  # that resolves there proves nothing about who merged it.
+  if $allow_unmerged; then
+    echo "Warning: --allow-unmerged is set. Nothing checked that $sha is on the default branch of $url." >&2
+  else
+    clone="$(mktemp -d)"
+    trap 'rm -rf "$clone"' EXIT
+    # Commits only, no trees or files.
+    git clone -q --bare --filter=tree:0 --single-branch "$url" "$clone/repo" \
+      || { echo "Cannot read the default branch of $url." >&2; exit 1; }
+    # No lazy fetch: a missing commit must stay missing, not come from a fork.
+    # Git before 2.45 ignores GIT_NO_LAZY_FETCH, so the clone also forgets
+    # that its remote can serve missing objects.
+    git -C "$clone/repo" config --unset remote.origin.promisor || true
+    git -C "$clone/repo" config --unset remote.origin.partialclonefilter || true
+    # A tag object has a SHA too, but a workflow pin must name a commit.
+    export GIT_NO_LAZY_FETCH=1
+    if [ "$(git -C "$clone/repo" cat-file -t "$sha" 2>/dev/null)" != commit ] \
+      || ! git -C "$clone/repo" merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
+      echo "$sha is not a commit on the default branch of $url. It can come from a fork or an unmerged branch." >&2
+      echo "Pick a commit from the default branch, or pass --allow-unmerged if you reviewed this one." >&2
+      exit 1
+    fi
+    unset GIT_NO_LAZY_FETCH
+    rm -rf "$clone"
+  fi
 else
   refs="$(git ls-remote "$url" "refs/tags/$ref" "refs/tags/$ref^{}" "refs/heads/$ref")"
   # A peeled annotated tag names the commit, so it wins over the tag object.

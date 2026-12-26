@@ -84,7 +84,7 @@ Some features are off without a license [4]. Slipway uses none of them. They inc
 
 ## Backups
 
-The `infisical-backup` accessory is the Slipway backup image. It dumps the Infisical database every night at 03:00 UTC, encrypts it with age and uploads it to the bucket `<prefix>-infisical`. The bucket lock keeps each dump for 35 days. The receipt reads the newest migration from `infisical_migrations`, the table where Infisical's migration tool records each migration [13].
+The `infisical-backup` accessory is the Slipway backup image. It dumps the Infisical database every night between 03:00 and 03:30 UTC, encrypts it with age and uploads it to the bucket `<prefix>-infisical`. The bucket lock keeps each dump for 35 days. The receipt reads the newest migration from `infisical_migrations`, the table where Infisical's migration tool records each migration [13].
 
 Infisical encrypts secret values with `ENCRYPTION_KEY` before they reach Postgres. A dump without that key restores the structure but no secret. So the password manager must hold:
 
@@ -108,7 +108,7 @@ Use this procedure for the monthly drill and after a loss. The restore drill wor
 
 Infisical releases often [14]. Move the pin only to a release that is at least 7 days old, as for every other pin in Slipway. Dependabot does not read Kamal files, so you move it by hand.
 
-1. Take a fresh dump: `ssh deploy@<server> docker exec infisical-backup /backup.sh`.
+1. Take a fresh dump: `ssh deploy@<server> docker exec -e BACKUP_JITTER_SECONDS=0 infisical-backup /backup.sh`.
 2. Read the upgrade notes for every release between the two versions [11].
 3. Change the image tag and digest of `server` in `infisical/config/deploy.yml`.
 4. Run `kamal accessory reboot server`. Infisical applies its migrations when it starts.

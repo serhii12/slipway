@@ -84,12 +84,13 @@ declare -A PW
 for app in alpha beta; do
   for role in owner app backup; do PW[$app.$role]="$(pw)"; done
 done
-provision() { # provision APP [env overrides...]
-  local app="$1"; shift
+provision() { # provision APP [env overrides...] [TIMEOUTS="flags"]
+  local app="$1" flags=() e; shift
+  for e in "$@"; do case "$e" in TIMEOUTS=*) read -r -a flags <<<"${e#*=}" ;; esac; done
   env MIGRATE_DATABASE_URL="$(url "${app}_owner" "${PW[$app.owner]}" "$app")" \
       DATABASE_URL="$(url "${app}_app" "${PW[$app.app]}" "$app")" \
       BACKUP_DATABASE_URL="$(url "${app}_backup" "${PW[$app.backup]}" "$app")" \
-      "$@" "$ROOT/scripts/app-database.sh" --container "$DB" "$app"
+      "$@" "$ROOT/scripts/app-database.sh" --container "$DB" ${flags[@]+"${flags[@]}"} "$app"
 }
 # q ROLE APP DB [psql args...]: runs psql over TCP with TLS as ROLE of APP.
 q() {
@@ -102,6 +103,41 @@ provision alpha >/dev/null
 provision beta >/dev/null
 provision alpha >/dev/null || fail "a second run of app-database.sh failed"
 pass "app-database.sh sets up two apps on one Postgres, and a second run changes nothing"
+
+# --- The timeouts bind the serving role only.
+settings() { q "$1" alpha alpha -c "select current_setting('statement_timeout') || ' ' || current_setting('idle_in_transaction_session_timeout')"; }
+[ "$(settings app)" = "1min 5min" ] || fail "alpha_app runs with the timeouts $(settings app)"
+for role in owner backup; do
+  [ "$(settings "$role")" = "0 0" ] || fail "alpha_$role runs with the timeouts $(settings "$role")"
+done
+provision alpha TIMEOUTS="--statement-timeout 0 --idle-in-transaction-timeout 90s" >/dev/null
+[ "$(settings app)" = "0 90s" ] || fail "the timeout flags gave $(settings app)"
+provision alpha >/dev/null
+pass "the app role has both timeouts, the owner and backup roles have none, and 0 turns one off"
+
+# --- A role that exists for another purpose stops the script before any change.
+super() { docker exec -u postgres "$DB" psql -X -At -q -v ON_ERROR_STOP=1 -d postgres "$@"; }
+for role in owner app backup; do PW[gamma.$role]="$(pw)"; PW[delta.$role]="$(pw)"; done
+gamma_pw="$(pw)"
+super -c "CREATE ROLE gamma LOGIN PASSWORD '$gamma_pw'" -c 'CREATE DATABASE gamma OWNER gamma' -c 'CREATE ROLE delta_app NOLOGIN'
+# What an earlier version left behind: the group of another app that can log in.
+# One still has its member, one still has its database.
+for role in owner app backup; do PW[epsilon.$role]="$(pw)"; PW[zeta.$role]="$(pw)"; done
+super -c 'CREATE ROLE epsilon_app LOGIN' -c 'CREATE ROLE epsilon_app_owner LOGIN' -c 'GRANT epsilon_app TO epsilon_app_owner' \
+  -c 'CREATE ROLE zeta_app LOGIN' -c 'CREATE DATABASE zeta_app'
+gamma_login() { docker exec "$CLIENT" psql "$(url gamma "$gamma_pw" gamma)" -Xc 'select 1' >/dev/null 2>&1; }
+gamma_login || fail "the role gamma cannot log in before the test"
+for app in gamma delta epsilon zeta; do
+  if provision "$app" >"$WORK/provision.out" 2>&1; then fail "app-database.sh took over a role of another app for $app"; fi
+  grep -q 'exists with another purpose' "$WORK/provision.out" || fail "wrong reason for $app: $(cat "$WORK/provision.out")"
+done
+gamma_login || fail "a refused run took the login away from the role gamma"
+[ "$(super -c "select string_agg(rolname || ' ' || rolcanlogin, ',' order by rolname) from pg_roles where rolname ~ '^(gamma|delta|epsilon|zeta)'")" = "delta_app false,epsilon_app true,epsilon_app_owner true,gamma true,zeta_app true" ] \
+  || fail "a refused run changed or made roles"
+[ -z "$(super -c "select rolname from pg_authid where rolname ~ '^(epsilon|zeta)' and rolpassword is not null")" ] \
+  || fail "a refused run set a password on the group role of another app"
+super -c 'DROP DATABASE gamma' -c 'DROP DATABASE zeta_app' -c 'DROP ROLE gamma, delta_app, epsilon_app_owner, epsilon_app, zeta_app'
+pass "app-database.sh refuses a group role that can log in, a login role that cannot, and a login role that is the group of another app. It changes nothing"
 
 # --- Each role reaches its own database and no other.
 for app in alpha beta; do
@@ -203,6 +239,7 @@ in_backup() {
     DATABASE_URL="$(url "${app}_backup" "${PW[$app.backup]}" "$app")"
     RCLONE_CONFIG_R2_TYPE=local HC_PING_URL="$HC/backup" HC_DRILL_URL="$HC/drill"
     SCRATCH="$SCRATCH" PGPASSWORD=drill HEALTH_FILE="$WORK/health"
+    BACKUP_JITTER_SECONDS=0
     "$@"
   )
   local flags=()
@@ -284,7 +321,7 @@ fi
 pass "drill fails without the right identity and stays silent"
 
 cp "$receipt" "$WORK/receipt.good"
-sed -i 's/^migration=3$/migration=4/' "$receipt"
+sed 's/^migration=3$/migration=4/' "$WORK/receipt.good" >"$receipt"
 drill_fails "migration mismatch"
 pass "drill fails on a migration mismatch and stays silent"
 
@@ -293,12 +330,15 @@ drill_fails "row count mismatch"
 pass "drill fails when a table count differs from the receipt"
 cp "$WORK/receipt.good" "$receipt"
 
-touch -d '-3 days' "$dump" "$receipt"
+# In a container: touch on macOS reads no relative time, and Docker Desktop can
+# show a container the old time for a moment after a change on the host.
+set_mtime() { docker run --rm --user "$(id -u):$(id -g)" -v "$WORK:$WORK" --entrypoint touch "$BACKUP_IMAGE" -d "$1" "$dump" "$receipt"; }
+set_mtime '-3 days'
 drill_fails "stale dump"
 grep -q 'older than' "$WORK/drill.out" || fail "stale dump gave no reason: $(cat "$WORK/drill.out")"
 pass "drill fails when the newest dump is older than the age limit"
 
-touch "$dump" "$receipt"
+set_mtime now
 planted="$WORK/bucket-alpha/alpha/9999-12-31T2359Z"
 cp "$dump" "$planted.dump.age"
 cp "$receipt" "$planted.receipt.txt"
@@ -333,6 +373,26 @@ fi
 grep -qx '/backup/fail' "$WORK/hc.log" || fail "backup did not ping /fail"
 [ "$(find "$WORK/bucket-alpha" -type f | wc -l)" = "$before" ] || fail "a failed backup uploaded files"
 pass "failed backup pings /fail, exits non-zero and uploads nothing"
+
+# --- The start delay is the same each night, and comes before the start ping.
+mkdir -p "$WORK/sleepshim"
+cat >"$WORK/sleepshim/sleep" <<SH
+#!/bin/sh
+cat "$WORK/hc.log" >"$WORK/pings-at-sleep"
+echo "\$1" >>"$WORK/slept"
+SH
+chmod 0755 "$WORK/sleepshim/sleep"
+sum="$(printf alpha | cksum)"
+for jitter in 1800 1800 oops 90000 7201; do
+  rm -f "$WORK"/bucket-alpha/alpha/* "$WORK/slept"
+  : >"$WORK/hc.log"
+  in_backup alpha backup.sh PATH="$WORK/sleepshim:${shim_path#"$WORK/shim:"}" BACKUP_JITTER_SECONDS="$jitter" </dev/null >/dev/null 2>&1 \
+    || fail "backup failed with BACKUP_JITTER_SECONDS=$jitter"
+  [ "$(cat "$WORK/slept")" = "$(( ${sum%% *} % 1800 ))" ] || fail "backup slept $(cat "$WORK/slept") s with BACKUP_JITTER_SECONDS=$jitter"
+  [ ! -s "$WORK/pings-at-sleep" ] || fail "backup pinged before its start delay"
+done
+before="$(find "$WORK/bucket-alpha" -type f | wc -l)"
+pass "the start delay comes from the app name, and a bad or too long value falls back to the default"
 
 # A pg_dump that fails mid-pipe (as a version mismatch does) is not hidden by age's exit code.
 mkdir -p "$WORK/failshim"

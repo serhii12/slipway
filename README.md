@@ -64,7 +64,7 @@ Each trust boundary has its own credentials. No service repo holds a credential 
 | `<db>_backup`, in Postgres | the app's backup container | read the app's own database |
 | the Postgres superuser | a person, with `docker exec -u postgres platform-db` on the server | every database on that server. It cannot log in over the network. |
 
-No Postgres role of one app can log in to the database of another app. `<db>` is the app name with dashes changed to underscores.
+No Postgres role of one app can log in to the database of another app. `<db>` is the app name with dashes changed to underscores. An app name must not end in `-app`, `-owner` or `-backup`. Those endings would give two apps the same role name.
 
 The `deploy` user is in the `docker` group, which is root on that server. Through it, an app's CI can reach every container on its server, the shared Postgres included. Thus apps that must not reach each other need separate servers. See [docs/design.md](docs/design.md).
 
@@ -131,7 +131,7 @@ Only the plan subject has a wildcard, and only after the repo ID. The plan ident
 
 ## Set up the platform once
 
-Do these steps once per platform. Keep the filled-in infra files in a private repo. Account IDs are not secrets, but they map your setup.
+Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pins.sh` need bash 4 or newer. On macOS, run `brew install bash`. Keep the filled-in infra files in a private repo. Account IDs are not secrets, but they map your setup.
 
 1. Create two Cloudflare accounts: one serves traffic, one holds backups and OpenTofu state.
 2. Create a Hetzner project for production only.
@@ -196,9 +196,9 @@ Do these steps for each new app, in its own repo. The app must already serve `GE
 11. Create the identity `<app>-drill` with the same subject and the claim `job_workflow_ref` set to `OWNER/slipway/.github/workflows/restore-drill.yml@*`. Add it to the project `<app>-drill` with the role Viewer, and to no other project.
 12. In Healthchecks.io, create two checks: a daily backup check and a monthly drill check. Put their ping URLs in step 8.
 13. In the service repo, set the GitHub variables `TS_CLIENT_ID` and `TS_AUDIENCE` (from step 5), `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT`. Add no Actions secrets.
-14. From a Slipway checkout, run `scripts/pin-slipway.sh <tag or SHA> <service repo>`. Read the diff.
+14. From a Slipway checkout, run `scripts/pin-slipway.sh <tag or SHA> <service repo>`. Read the diff. A SHA must be a commit on the default branch of the Slipway repo. `--allow-unmerged` skips that check. Use it only for a commit that you reviewed.
 15. Run it again with `--write`.
-16. From a Slipway checkout, on a machine on the tailnet, make the app's database and roles on the server's shared Postgres. The script reads the three URLs and sends the SQL on stdin. A second run changes only the passwords.
+16. From a Slipway checkout, on a machine on the tailnet, make the app's database and roles on the server's shared Postgres. The script reads the three URLs and sends the SQL on stdin. It sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app` only. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. A second run changes only the passwords, the two timeouts and the connection limit. Pass the same flags on every run, because each run sets all three.
 
     ```sh
     DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>
@@ -225,6 +225,7 @@ Do these steps for each new app, in its own repo. The app must already serve `GE
 - Restore a database: [docs/restore.md](docs/restore.md).
 - Replace a server: [docs/host-replacement.md](docs/host-replacement.md).
 - Rotate a secret: [docs/secret-rotation.md](docs/secret-rotation.md).
+- Run a backup by hand: `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`. Without the setting, the run first waits for the nightly start delay of that app, up to 30 minutes.
 - Upgrade the shared Postgres to a new minor: change the digest in `platform/config/deploy.yml`, then `kamal accessory reboot db -d <server>`. Every app on that server loses its database for the restart. Pick a quiet hour.
 - Upgrade Slipway: run `scripts/pin-slipway.sh` with the new tag. It moves every pin, checks that the backup image exists and, when `gh` is installed and signed in, verifies its provenance.
 - After a Kamal upgrade: run `kamal proxy reboot` once per server.
@@ -251,12 +252,16 @@ These items need a live run on a throwaway server.
 - `kamal accessory boot all -d <server>` for the platform service, which has accessories and no app role. Kamal 2.13.0 loads the config and builds the `docker run` commands. A real boot was not run.
 - The pre-deploy hook on a real deploy. Kamal 2.13.0 pulls the image before the hook runs, from its source. A real run was not done.
 - `samenet` in `pg_hba.conf` on the `kamal` network of a real server. The tests use a user-defined Docker network.
+- The migration container with `--memory` and `--tmpfs /tmp` on a real deploy. The cap is 512 MB by default.
+- The backup start delay on a real server. The tests fake `sleep`.
+- The default-branch check of `scripts/pin-slipway.sh` against GitHub. The tests use local repos.
+- The 60-second `statement_timeout` under a real app. A request that needs a longer query fails until you raise the flag.
 - A self-hosted Infisical with `tailscale serve`, the Infisical action and OIDC auth over the tailnet.
 - The infra plan identity with the `auth_keys` scope and `tag:ci-infra-plan`, for a self-hosted Infisical.
 
 ## Contributing and security
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). Report a vulnerability as [SECURITY.md](SECURITY.md) describes.
+Read [CONTRIBUTING.md](CONTRIBUTING.md). [CHANGELOG.md](CHANGELOG.md) lists what each change means for a repo that moves its pin. Report a vulnerability as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 

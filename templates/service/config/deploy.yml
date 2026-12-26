@@ -80,6 +80,13 @@ accessories:
         #   Prisma:                         _prisma_migrations     migration_name
         #   Alembic:                        alembic_version        version_num
         #   Drizzle: MIGRATIONS_SCHEMA drizzle, __drizzle_migrations, created_at
+        # They read max(column) over every row. Two cases give a wrong answer:
+        #   Some tools keep a row for a failed or rolled-back migration: Prisma,
+        #   and golang-migrate while its row is dirty. That row counts too.
+        #   A text column sorts as text, so "9" is above "10". Names that start
+        #   with a timestamp or a zero-padded number of one length sort right.
+        # Pick a column that reflects applied migrations only. If the table has
+        # none, name a view here that selects the applied rows.
         MIGRATIONS_SCHEMA: public
         MIGRATIONS_TABLE: schema_migrations
         MIGRATIONS_COLUMN: id

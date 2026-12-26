@@ -41,6 +41,7 @@ tofu fmt -check -recursive infra
 for d in infra/envs/* infra/modules/*; do (cd "$d" && tofu init -backend=false >/dev/null && tofu validate && { [ ! -d tests ] || tofu test; }); done
 tests/pin-slipway.sh
 tests/rollback-guard.sh
+tests/app-database.sh
 docker build -t slipway-backup:test images/backup && BACKUP_IMAGE=slipway-backup:test tests/backup-restore.sh
 gitleaks git --redact .
 ```
