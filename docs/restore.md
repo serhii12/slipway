@@ -4,7 +4,7 @@ Use this procedure when an app database is lost or damaged and you must put back
 
 The app database is on the server's shared Postgres, `platform-db`, next to the databases of other apps. The procedure touches only this app's database. It restores into a new database first. It swaps the names only after the new copy matches its receipt. The damaged database stays on disk until you delete it.
 
-WARNING: Visitors get a maintenance page from step 9 to step 12. Writes made after the dump are lost. Tell your users before you start.
+WARNING: Visitors get a maintenance page with status 503 from step 9 to step 12. Writes made after the dump are lost. Tell your users before you start.
 
 ## What you need
 
@@ -87,12 +87,15 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
 
    If you do not see "receipt matches", stop. Two empty files are no match: then a command in step 6 or 7 failed. Drop `${DB}_restore`, pick another dump and go back to step 4.
 
-9. From the app repo, show the maintenance page and stop the app.
+9. Stop and ask the owner before this step. The app is down until step 12. From the app repo, write down the live SHA, show the maintenance page and stop the app container.
 
    ```sh
+   kamal app version
    kamal app maintenance
-   kamal app stop
+   docker stop $(docker ps -q --filter label=service=$APP --filter label=role)
    ```
+
+   `DOCKER_HOST` from step 1 sends `docker stop` to the server. Do not use `kamal app stop`. It removes the app from the proxy, so visitors get a TLS error and no maintenance page.
 
 10. Swap the databases. The old database keeps its data under a new name. No group role has that name, so no app role can connect to it.
 
@@ -110,10 +113,10 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
     infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh "$APP"
     ```
 
-12. Start the app and end maintenance.
+12. Start the app with the live SHA from step 9 and end maintenance. The boot writes the app's secrets and its TLS certificate to the server again, so it needs `infisical run`.
 
     ```sh
-    kamal app boot
+    infisical run --env=prod --projectId=<id of project <app>> -- kamal app boot --version=<live sha>
     kamal app live
     ```
 
