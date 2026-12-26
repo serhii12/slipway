@@ -72,6 +72,17 @@ run "rejects_two_apps_with_one_name_even_when_one_is_cut_off" {
   expect_failures = [var.apps]
 }
 
+run "rejects_the_repo_of_a_cut_off_app_for_a_second_app" {
+  command = plan
+  variables {
+    apps = [
+      { name = "shop", hostname = "shop.example.com", server = "prod-1", repo = "acme@11/shop@22" },
+      { name = "blog", hostname = "blog.example.com", server = "prod-1", repo = "acme@11/shop-old@22", ci_enabled = false },
+    ]
+  }
+  expect_failures = [var.apps]
+}
+
 run "rejects_a_cut_off_app_on_the_infisical_server" {
   command = plan
   variables {

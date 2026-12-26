@@ -55,11 +55,14 @@ variable "ci_apps" {
   description = <<-EOT
     App name to the GitHub repo that deploys it and the servers it runs on.
     repo is OWNER@OWNER_ID/REPO@REPO_ID, the immutable form that GitHub puts
-    in the OIDC subject of repos created after 15 July 2026.
+    in the OIDC subject of repos created after 15 July 2026. Pass an app with
+    its CI cut off too, with ci_enabled = false. It gets no access, and its
+    repo ID still counts as taken.
   EOT
   type = map(object({
-    repo    = string
-    servers = list(string)
+    repo       = string
+    servers    = list(string)
+    ci_enabled = optional(bool, true)
   }))
   default = {}
 
@@ -79,7 +82,8 @@ variable "ci_apps" {
   }
 
   # One repo acts for one app. The numeric ID survives a rename, so the same
-  # repo under an old and a new name still collides.
+  # repo under an old and a new name still collides. A cut-off app counts too.
+  # Its CI can come back, and its repo would then act for two apps.
   validation {
     condition     = length(toset([for app, cfg in var.ci_apps : reverse(split("@", cfg.repo))[0]])) == length(var.ci_apps)
     error_message = "Two apps name the same repo ID. Each app needs a repo of its own."

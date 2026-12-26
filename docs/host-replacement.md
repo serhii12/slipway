@@ -10,16 +10,25 @@ WARNING: Replacing or removing a server deletes its disk. The shared Postgres on
 
 ## One server change at a time
 
-Four inputs of the infra workflow name a server. Each allows one step, in a manual run on `main`. Set at most one per run.
+Four inputs of the infra workflow name a server. Each allows one step, in a manual run on `main`, the default branch. Set at most one per run. A run on another branch fails, a plan too.
 
 | Input | What the run may do | What must be on `main` first |
 |---|---|---|
 | `unlock_server` | turn off the delete and rebuild protection | `delete_protection = false` for that server |
 | `resize_server` | change the server type in place | the new `server_type` |
-| `replace_server` | delete the server and its disk, and build a new one with a new tailnet key | nothing, but unlock the server first |
+| `replace_server` | delete the server and its disk, and build a new one with a new tailnet key | nothing, but the server must be unlocked |
 | `destroy_server` | delete the server and its disk for good | the entry removed from `servers`, after an unlock |
 
 A pull request cannot name a server. When its change needs a named run, its plan passes with a warning, and the job summary names the input. After the merge, the apply of that push fails on purpose. Start the manual run right away. Each apply plans the whole environment, so every other infra apply fails until that run is done. The nightly drift check fails too.
+
+The plan guard checks each named run. It refuses the run in these cases:
+
+- The plan does not hold exactly one change of that kind for that name. The message lists the servers in the plan, so you can spot a typo.
+- The server at that address has another name, or a `moved` block moves it in the same plan. Apply the move first, in a change of its own.
+- A replacement or a delete names a server that is still locked.
+- The plan also deletes a leftover server of an interrupted replacement. OpenTofu calls it `deposed`. Check that server by hand in the Hetzner console.
+
+No input allows a change of `public_net`, `iso` or `rescue` on an existing server. The provider powers the server off or resets it for that.
 
 So change one server at a time, and finish one step before you merge the next. A pull request that no single run can apply fails its plan, for example one that unlocks two servers.
 
@@ -39,7 +48,7 @@ Hetzner refuses to delete a protected server. Every server is protected unless y
 
 3. Right away, open Actions, then the `infra` workflow. Run it on `main` with `mode` set to `apply` and `unlock_server` set to `<server>`. If the environment `infra-apply` requires a reviewer, approve the run.
 
-The plan guard does not check that a server is unlocked. If you skip the unlock, Hetzner refuses the delete halfway through the apply. The tailnet key can be replaced or deleted by then.
+The unlock comes first, and the plan guard checks it. It refuses to replace or delete a server until both protections are off in the live state. A pull request that removes a locked server fails its plan. Without this check, Hetzner refuses the delete halfway through the apply, when the tailnet key can be gone already.
 
 ## Before you replace a server
 
@@ -64,6 +73,8 @@ The plan guard does not check that a server is unlocked. If you skip the unlock,
 4. In the Tailscale admin console, remove the old device `<server>`. If you skip this, the new server joins as `<server>-1`, and Kamal cannot find it. From now on, nobody reaches the old server over the tailnet.
 
 5. Run the workflow again on `main`, with `mode` set to `apply` and the same `replace_server`. If the environment `infra-apply` requires a reviewer, approve the run.
+
+   If the apply stops after the delete, run it again with the same `replace_server`. It makes a new key and the missing server. A normal apply refuses to build a server with the old key, because that key works only once.
 
 6. Lock the new server. Open a pull request that removes `delete_protection = false` and merge it. The normal apply of that push turns the protection on. You do not have to wait for it. If the server runs the self-hosted Infisical, do this after Infisical is back, because the workflow reads its credentials there.
 
@@ -128,15 +139,21 @@ WARNING: The provider cuts the power of the server. It does not shut it down fir
 
 6. Run it again with `mode` set to `apply` and the same `resize_server`. Do this soon, because other infra applies fail until then.
 
-7. Check that every container is back.
+7. Check that the server runs. The provider powers it off, and it has no step of its own that powers it on again. If the server does not answer, open the Hetzner console and power it on.
+
+   ```sh
+   tailscale ping <server>
+   ```
+
+8. Check that every container is back.
 
    ```sh
    ssh deploy@<server> docker ps
    ```
 
-8. For each app, run the `release-check` skill.
+9. For each app, run the `release-check` skill.
 
-9. If the new type has more memory, raise the Postgres settings and the memory limits now. They take effect with `kamal accessory reboot db -d <server>`, which stops the database of every app on the server.
+10. If the new type has more memory, raise the Postgres settings and the memory limits now. They take effect with `kamal accessory reboot db -d <server>`, which stops the database of every app on the server.
 
 A resize to a type with a bigger disk grows the disk. Hetzner cannot shrink it again, so you cannot go back to a type with a smaller disk.
 
@@ -150,7 +167,7 @@ A resize to a type with a bigger disk grows the disk. Hetzner cannot shrink it a
 
 4. Unlock the server as in [Unlock a server](#unlock-a-server). Keep its entry in `servers` until the unlock run is done.
 
-5. Open a pull request that removes the entry from `servers`. Its plan passes with a warning that names `destroy_server=<server>`.
+5. Open a pull request that removes the entry from `servers`. Its plan passes with a warning that names `destroy_server=<server>`. If the plan fails because the server is still locked, go back to step 4.
 
 6. Merge it. The apply of that push fails on purpose.
 

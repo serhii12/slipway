@@ -192,6 +192,36 @@ run "rejects_one_repo_for_two_apps_under_a_new_name" {
   expect_failures = [var.ci_apps]
 }
 
+run "rejects_the_repo_of_a_cut_off_app_for_a_second_app" {
+  command = plan
+  variables {
+    ci_apps = {
+      shop = { repo = "acme@11/shop@22", servers = ["prod-1"] }
+      blog = { repo = "acme@11/shop@22", servers = ["prod-2"], ci_enabled = false }
+    }
+  }
+  expect_failures = [var.ci_apps]
+}
+
+run "a_cut_off_app_gets_no_identity_and_no_access" {
+  command = plan
+  variables {
+    ci_apps = {
+      shop = { repo = "acme@11/shop@22", servers = ["prod-1"] }
+      blog = { repo = "acme@11/blog@33", servers = ["prod-2"], ci_enabled = false }
+    }
+  }
+
+  assert {
+    condition     = keys(tailscale_federated_identity.ci) == ["shop"]
+    error_message = "A cut-off app still has an identity."
+  }
+  assert {
+    condition     = !strcontains(tailscale_acl.this.acl, "tag:ci-blog")
+    error_message = "The tailnet policy still names the tag of a cut-off app."
+  }
+}
+
 run "rejects_an_app_name_that_ends_like_a_postgres_role" {
   command = plan
   variables {

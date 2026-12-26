@@ -6,8 +6,11 @@ terraform {
 }
 
 locals {
+  # A cut-off app is in var.ci_apps for the checks there only.
+  ci_apps = { for app, cfg in var.ci_apps : app => cfg if cfg.ci_enabled }
+
   server_tags = { for s in var.servers : s => "${var.server_tag}-${s}" }
-  ci_tags     = { for app, _ in var.ci_apps : app => "${var.ci_tag_prefix}${app}" }
+  ci_tags     = { for app, _ in local.ci_apps : app => "${var.ci_tag_prefix}${app}" }
 
   # The infra identity holds infra_tag and so may mint keys for the tags it
   # owns. No device carries infra_tag, and no device tag owns another tag,
@@ -44,7 +47,7 @@ locals {
       local.infisical ? [
         { src = concat(["autogroup:admin"], local.infisical_readers), dst = [local.infisical_tag], ip = ["tcp:443"] },
       ] : [],
-      [for app, cfg in var.ci_apps : {
+      [for app, cfg in local.ci_apps : {
         src = [local.ci_tags[app]]
         dst = [for s in cfg.servers : local.server_tags[s]]
         ip  = ["tcp:22"]
@@ -60,7 +63,7 @@ locals {
         # A person, never CI, gets root, and must sign in again every 12 hours.
         { action = "check", src = ["autogroup:admin"], dst = [var.server_tag], users = ["root"] },
       ],
-      [for app, cfg in var.ci_apps : {
+      [for app, cfg in local.ci_apps : {
         action = "accept"
         src    = [local.ci_tags[app]]
         dst    = [for s in cfg.servers : local.server_tags[s]]
@@ -77,7 +80,7 @@ locals {
         accept = ["${var.dev_tag}:22"]
         deny   = ["${var.server_tag}:22", "${var.server_tag}:443", "${var.server_tag}:5432"]
       }],
-      [for app, cfg in var.ci_apps : {
+      [for app, cfg in local.ci_apps : {
         src    = local.ci_tags[app]
         accept = [for s in cfg.servers : "${local.server_tags[s]}:22"]
         deny = concat(
@@ -92,7 +95,7 @@ locals {
         accept = ["${local.infisical_tag}:443"]
         deny   = [for s in var.servers : "${local.server_tags[s]}:22"]
       }] : [],
-      local.infisical ? [for app, _ in var.ci_apps : {
+      local.infisical ? [for app, _ in local.ci_apps : {
         src    = local.ci_tags[app]
         accept = ["${local.infisical_tag}:443"]
         deny   = ["${local.infisical_tag}:22", "${local.infisical_tag}:5432"]
@@ -103,7 +106,7 @@ locals {
       }] : [],
     )
 
-    sshTests = [for app, cfg in var.ci_apps : {
+    sshTests = [for app, cfg in local.ci_apps : {
       src    = local.ci_tags[app]
       dst    = [for s in cfg.servers : local.server_tags[s]]
       accept = [var.deploy_user]
@@ -121,7 +124,7 @@ resource "tailscale_acl" "this" {
 # main, and only inside a Slipway reusable workflow. It can mint keys for
 # its own tag only, and that tag reaches only the app's servers.
 resource "tailscale_federated_identity" "ci" {
-  for_each = var.ci_apps
+  for_each = local.ci_apps
 
   description = "slipway CI ${each.key}"
   issuer      = "https://token.actions.githubusercontent.com"

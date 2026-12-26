@@ -41,11 +41,17 @@ variable "apps" {
     error_message = "An app name must not end in -app, -owner or -backup. Its names would collide with the Postgres roles of another app."
   }
 
-  # The tailnet module sees only apps with CI on, so it cannot catch a second
-  # app that shares a name, and so a backup bucket, with a cut-off one.
+  # The tailnet module takes a map, so it cannot see two apps with one name.
   validation {
     condition     = length(toset([for app in var.apps : app.name])) == length(var.apps)
     error_message = "Two apps have the same name. They would share one backup bucket."
+  }
+
+  # The tailnet module checks this too. A tofu test can expect an error of a
+  # root variable only, so this copy keeps the rule tested for cut-off apps.
+  validation {
+    condition     = length(toset([for app in var.apps : reverse(split("@", app.repo))[0]])) == length(var.apps)
+    error_message = "Two apps name the same repo ID. Each app needs a repo of its own, also when the CI of one is cut off."
   }
 }
 
@@ -60,7 +66,7 @@ variable "infisical_server" {
     error_message = "An app named infisical would share the bucket of the self-hosted Infisical."
   }
 
-  # The tailnet module checks this too, but only for apps with CI on.
+  # The tailnet module checks this too. This error names the variable to change.
   validation {
     condition     = var.infisical_server == "" || alltrue([for app in var.apps : app.server != var.infisical_server])
     error_message = "No app may run on the server of the self-hosted Infisical."

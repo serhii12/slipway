@@ -11,10 +11,12 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 - The nightly backup of each app starts up to 30 minutes after 03:00 UTC. The delay comes from the app name. Run a backup by hand with `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`.
 - `scripts/pin-slipway.sh` refuses a full SHA that is not a commit on the default branch of the Slipway repo. `--allow-unmerged` skips the check.
 - Owners of an infra repo: follow [Move an infra repo to this version](#move-an-infra-repo-to-this-version) before you merge the new pin.
-- Servers are locked now. A replacement needs an unlock first, and a delete, a resize or an unlock needs a manual infra run that names the server. A normal apply refuses all four. See [docs/host-replacement.md](docs/host-replacement.md).
+- Servers are locked now. A replacement needs an unlock first, and a delete, a resize or an unlock needs a manual infra run that names the server. A normal apply refuses all four. The named run works on the default branch only. See [docs/host-replacement.md](docs/host-replacement.md).
+- The infra plan guard refuses these changes, and no input allows them: a change of `public_net`, `iso` or `rescue` on an existing server, a server outside the server module, a protected step on a server that a `moved` block moves in the same plan, and any change to a leftover (`deposed`) server, volume or bucket.
+- New servers reboot for updates at 04:30, not 04:00, so the backups can finish. Existing servers keep 04:00 until you change it by hand, as below.
 - The infra workflow runs `tofu init -lockfile=readonly`. It fails when `.terraform.lock.hcl` is missing from the infra repo or names another provider version.
 - The infra code needs OpenTofu 1.12 or newer. The workflow default is new enough. Check your `tofu_version` input, if you set one, and your laptop.
-- OpenTofu refuses inputs that it took before: two apps with one name or one repo ID, an app on the self-hosted Infisical server, an app named `infra` or `infra-plan` with the default tags, a tag without `tag:`, two equal tags, an operator key that is not one line of an OpenSSH public key, a server image other than Ubuntu 24.04, and `github_repositories` without `github_owner`.
+- OpenTofu refuses inputs that it took before: two apps with one name, two apps with one repo ID even when the CI of one is cut off, a cut-off app with a malformed `repo`, an app on the self-hosted Infisical server, an app named `infra` or `infra-plan` with the default tags, a tag without `tag:`, two equal tags, an operator key that is not one line of an OpenSSH public key, a server image other than Ubuntu 24.04, and `github_repositories` without `github_owner`.
 - Servers no longer reach a self-hosted Infisical. If something on a server reads from it, move that read to CI.
 - Removing an app from `apps` no longer fails. It deletes the app's DNS record and its Tailscale identity, and it forgets the backup bucket. To cut off only the CI, set `"ci_enabled": false`. See [docs/retire-an-app.md](docs/retire-an-app.md).
 - `scripts/pin-slipway.sh` and `scripts/check-pins.sh` need bash 4 or newer, and say so. On macOS, run `brew install bash`.
@@ -38,7 +40,7 @@ Do all of this in one pull request. `scripts/pin-slipway.sh` moves the pins, but
 7. Merge it. The normal apply does it, with no input.
 8. Optional: add `HC_DRIFT_URL` to the Infisical project `slipway-infra-plan`.
 
-Existing servers keep their old cloud-init. To give one the new log driver and Tailscale updates, replace it, or do this by hand:
+Existing servers keep their old cloud-init. To give one the new log driver, Tailscale updates and the new reboot time, replace it, or do this by hand:
 
 1. Run `ssh root@<server> tailscale set --auto-update`.
 2. Put this in `/etc/docker/daemon.json` on the server:
@@ -49,9 +51,11 @@ Existing servers keep their old cloud-init. To give one the new log driver and T
 
 3. In a quiet hour, run `ssh root@<server> systemctl restart docker`. It stops every container on the server for a moment.
 4. A container keeps the log driver that it was made with. Reboot each accessory with `kamal accessory reboot`, and deploy each app again. A reboot of `platform-db` stops the database of every app on the server.
+5. In `/etc/apt/apt.conf.d/52slipway-reboot`, set `Unattended-Upgrade::Automatic-Reboot-Time` to `"04:30"`.
 
 ### Fixed
 
+- cloud-init did not reload sshd on a new Ubuntu 24.04 server, because `/run/sshd` did not exist yet and sshd had not started. It makes the folder first now.
 - The infra output `backup_buckets` was always empty. It names each app's bucket now.
 - New servers wrote container logs with Docker's `local` driver, so the shared collector found no log files. They use `json-file` with size limits now.
 - A new operator SSH key would have replaced every server. OpenTofu ignores it on existing servers now. See [docs/secret-rotation.md](docs/secret-rotation.md#the-operator-ssh-key).
@@ -68,7 +72,7 @@ Existing servers keep their old cloud-init. To give one the new log driver and T
 
 ### Added
 
-- `scripts/plan-guard.sh` checks every infra plan before the apply. `tests/plan-guard.sh` tests it. On a pull request, it only warns about a change that one named manual run can apply.
+- `scripts/plan-guard.sh` checks every infra plan before the apply. `tests/plan-guard.sh` tests it. On a pull request, it only warns about a change that one named manual run can apply. It refuses to replace or delete a server that is still locked, a named run without exactly one matching change, a new server without a new tailnet key, and a weaker lock on the same bucket under any resource name.
 - The infra workflow takes `unlock_server`, `resize_server` and `destroy_server` next to `replace_server`.
 - The infra workflow removes the provider credentials from the job env after the OpenTofu steps.
 - `HC_DRIFT_URL`, an optional ping of the nightly drift job.

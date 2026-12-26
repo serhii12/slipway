@@ -47,7 +47,7 @@ cloud-init builds the box on first boot.
 
 - The SSH drop-in is named `00-slipway.conf`. sshd keeps the first value it reads for each keyword [6]. So a drop-in that sorts later, from the image or a package, cannot turn password login back on. cloud-init also sets `ssh_pwauth: false`, which turns off SSH password authentication [7].
 - The `deploy` user has no sudo. The `docker` group grants root-level privileges [60], and Kamal needs nothing else. A person who needs root logs in as `root` over Tailscale SSH in `check` mode. That mode asks the person to sign in again every 12 hours [54]. CI never gets that rule.
-- Ubuntu installs security updates by default, but `Automatic-Reboot` defaults to false [8]. Kernel fixes load only after a reboot, so Slipway reboots at 04:00 when an update needs it.
+- Ubuntu installs security updates by default, but `Automatic-Reboot` defaults to false [8]. Kernel fixes load only after a reboot, so Slipway reboots at 04:30 when an update needs it. The backups start between 03:00 and 03:30, so a dump has an hour to finish.
 - Docker and Tailscale come from their signed apt repositories. Ubuntu's automatic updates cover neither. Tailscale updates itself, because cloud-init runs `tailscale set --auto-update` [80]. Docker stays out on purpose, because a Docker upgrade restarts every container.
 - Docker writes logs with the `json-file` driver. The shared collector reads `*-json.log` files, and only that driver writes them. The driver has no size limit by default [78], so Slipway keeps 3 files of 10 MB per container.
 - The image is Ubuntu 24.04 and nothing else, because cloud-init names the apt repositories of that release.
@@ -150,12 +150,23 @@ A server holds the databases of every app on it. One wrong line in `servers`, or
 
 | Resource | Allowed in every apply | Allowed in a named run only | Never allowed |
 |---|---|---|---|
-| server | create, update | unlock, resize or turn backups off, replace, delete | forget, unlock and resize in one step |
-| backup bucket, its lock, its lifecycle rule | create, update, forget | | delete, replace, weaken the lock |
+| server | create with a new tailnet key, update | unlock, resize or turn backups off, replace, delete | forget, unlock and resize in one step, replace or delete while locked, change `public_net`, `iso` or `rescue` |
+| backup bucket, its lock, its lifecycle rule | create, update, forget | | delete, replace, weaken the lock, change the lifecycle rules under a new resource name |
 | volume | create, update | | delete, replace, forget |
 | everything else | create, update, delete, replace | | forget |
 
-A named run is a manual run on `main` with one of `unlock_server`, `resize_server`, `replace_server` or `destroy_server`. A run names one server for one step. So a typo or a stale branch cannot turn an unlock into a delete. A replacement must also make a new tailnet key, because the new server cannot join with the old one.
+A named run is a manual run on the default branch with one of `unlock_server`, `resize_server`, `replace_server` or `destroy_server`. A run names one server for one step. So a typo or a stale branch cannot turn an unlock into a delete. Every new server needs a new tailnet key in the same plan, because it cannot join with a used one.
+
+The guard proves that the named server is the one that changes:
+
+- The plan must hold exactly one change of the named kind for that name. A typo fails, and the message lists the servers in the plan.
+- The old server must have the same name as its address. A `moved` block can put another server at an address, so a move and a protected step never go together.
+- It refuses every change to a `deposed` server, volume or bucket. That is an object that an interrupted replacement left behind. It has the same address as the live one, so a name cannot tell them apart.
+- It refuses a guarded value that is unknown until apply.
+
+Rules of a lock are compared by account, jurisdiction and bucket, not by resource name. The provider sends the create of a lock as the same request as an update [81]. So a lock under a new resource name replaces the rules on the bucket. The guard allows it only when it keeps every old rule at least as strict. Lifecycle rules under a new resource name must stay the same. In place, they may change.
+
+The guard sees one plan at a time. If one plan forgets a lock and a later plan makes a weaker one, no plan shows both. The module refuses a lock under 35 days, and a reviewer must catch the rest.
 
 The plan JSON holds sensitive values in plain text. It goes to the guard through a pipe, never to a file or the log. The guard prints addresses, actions and attribute names only. The workflow takes the guard from the Slipway commit that runs [47], so the guard always matches the workflow. A pull request that moves the pin of the workflow moves the guard too. Review it as such.
 
@@ -167,9 +178,9 @@ This has a cost. After the merge, the apply of that push fails on purpose, and `
 
 ### Delete protection
 
-Each server has Hetzner's delete and rebuild protection on by default. It also guards against a delete outside OpenTofu, until someone turns it off there. The provider sends a delete as it is [75], and the Hetzner API has the error `protected` for a protected resource [76]. The guard does not check the protection. If you skip the unlock, the apply can stop halfway.
+Each server has Hetzner's delete and rebuild protection on by default. It also guards against a delete outside OpenTofu, until someone turns it off there. The provider sends a delete as it is [75], and the Hetzner API has the error `protected` for a protected resource [76]. So a delete of a locked server would stop halfway through the apply. The guard refuses to replace or delete a server until the plan shows both protections off.
 
-A resize needs no unlock. The provider cuts the power, changes the type and lets the disk grow [75]. Hetzner cannot shrink a disk again [76].
+A resize needs no unlock. The provider cuts the power, changes the type and lets the disk grow [75]. It has no step that powers the server on again, so check that the server runs. The provider also cuts the power to change `public_net`, and it resets the server to change `iso` or `rescue` [75]. No input allows those three. Hetzner cannot shrink a disk again [76].
 
 ### Backups are forgotten, never deleted
 
@@ -440,3 +451,4 @@ The backup image ships the license text of age, rclone and supercronic in `/usr/
 78. Docker Docs, JSON File logging driver. https://docs.docker.com/engine/logging/drivers/json-file/
 79. OpenTofu Docs, tofu init (`-lockfile`). https://opentofu.org/docs/cli/commands/init/
 80. Tailscale Docs, Update Tailscale. https://tailscale.com/kb/1067/update
+81. cloudflare/cloudflare provider v5.30.0, r2_bucket_lock and r2_bucket_lifecycle (create and update). https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/internal/services/r2_bucket_lock/resource.go and https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/internal/services/r2_bucket_lifecycle/resource.go

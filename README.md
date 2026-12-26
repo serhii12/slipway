@@ -89,7 +89,7 @@ Slipway hardcodes no account. You set these values.
 | `TS_INFRA_PLAN_CLIENT_ID`, `TS_INFRA_PLAN_AUDIENCE`, `TS_INFRA_CLIENT_ID`, `TS_INFRA_AUDIENCE` | GitHub variables in the infra repo |
 | Servers, types, locations | `servers` in `terraform.tfvars` |
 | Delete and rebuild protection of a server | `delete_protection` of the server in `servers`, default `true`. Set `false` only to replace or remove it. |
-| Server to unlock, resize, replace or delete | Inputs `unlock_server`, `resize_server`, `replace_server` and `destroy_server` of a manual infra run on `main`. Set at most one. See [docs/host-replacement.md](docs/host-replacement.md). |
+| Server to unlock, resize, replace or delete | Inputs `unlock_server`, `resize_server`, `replace_server` and `destroy_server` of a manual infra run on the default branch. Set at most one. Unlock a server before you replace or delete it. See [docs/host-replacement.md](docs/host-replacement.md). |
 | `HC_DRIFT_URL` | Optional. A Healthchecks.io ping URL in the Infisical project `slipway-infra-plan`. The nightly drift job pings it. |
 | Self-hosted Infisical server | `infisical_server` in `terraform.tfvars`. Empty means Infisical Cloud. |
 | Shared Postgres and collector of each server | `platform/config/deploy.yml` and `platform/config/deploy.<server>.yml` in the infra repo, from `templates/platform/` |
@@ -228,7 +228,7 @@ Do these steps for each new app, in its own repo. The app must already serve `GE
 
 - Roll back: run the `rollback` workflow in the service repo on `main`, with the last good SHA and the app name as confirmation. It refuses to cross a migration that can break the old code.
 - Restore a database: [docs/restore.md](docs/restore.md).
-- Replace, resize or remove a server: [docs/host-replacement.md](docs/host-replacement.md). Each needs a manual infra run that names the server. Change one server at a time.
+- Replace, resize or remove a server: [docs/host-replacement.md](docs/host-replacement.md). Each needs a manual infra run that names the server. A replacement or a delete needs an unlock run first. Change one server at a time.
 - Cut off an app's CI, or retire an app: [docs/retire-an-app.md](docs/retire-an-app.md). The backups stay.
 - Rotate a secret: [docs/secret-rotation.md](docs/secret-rotation.md).
 - Run a backup by hand: `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`. Without the setting, the run first waits for the nightly start delay of that app, up to 30 minutes.
@@ -266,8 +266,9 @@ These items need a live run on a throwaway server.
 - The infra plan identity with the `auth_keys` scope and `tag:ci-infra-plan`, for a self-hosted Infisical.
 - The plan guard on a plan of real infrastructure, and its checkout through `job.workflow_*` in the infra workflow. The tests use small plan documents and mock providers.
 - The four server inputs, the failed apply after the merge, and the warning and job summary on a pull request.
-- Hetzner refusing to delete a protected server through the provider, and what an apply leaves behind when it does.
-- A resize in place: the power cut, the bigger disk, and Postgres and the apps coming back.
+- Hetzner refusing to delete a protected server through the provider. The plan guard stops such a plan before the apply.
+- A replacement that stops after the delete, and the second run that finishes it.
+- A resize in place: the power cut, if the server powers on again, the bigger disk, and Postgres and the apps coming back.
 - Removing a server while its device is still on the tailnet with its tag.
 - Forgetting a real R2 bucket, its lock and its lifecycle rule, and importing the bucket again.
 - `ci_enabled: false` on a real tailnet, and if a session that is already open ends with it.

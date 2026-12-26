@@ -78,7 +78,7 @@ The backups outlive the app. OpenTofu forgets the bucket, its lock and its lifec
    - delete the Tailscale identity, if the app still has one
    - update the tailnet policy
 
-   If the plan deletes a bucket, a lock or a lifecycle rule, the plan guard refuses it.
+   If the plan deletes a bucket, a lock or a lifecycle rule, the plan guard refuses it. It also refuses a plan that forgets a lock and makes a weaker one on the same bucket under another resource name.
 
 6. Merge it. The normal apply does it, with no input. Not run live.
 
@@ -103,7 +103,7 @@ The bucket still exists, so OpenTofu cannot create it. Import it first. The Clou
    }
    ```
 
-2. Read the plan. It must import the bucket and create its lock and its lifecycle rule. If it wants to create or replace the bucket, stop.
+2. Read the plan. It must import the bucket and create its lock and its lifecycle rule. If it wants to create or replace the bucket, stop. Compare the new lock with the one on the bucket in Cloudflare. The plan guard cannot do that, because the plan does not show a lock that OpenTofu forgot earlier. If the lock on the bucket is longer, raise `lock_days` first.
 3. Merge it. The normal apply does it, with no input. Not run live.
 4. Remove the `import` block in the next pull request.
 5. Go on with the README, "Adopt Slipway in a new service", from step 6. Skip what you kept.

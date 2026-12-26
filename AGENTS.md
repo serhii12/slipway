@@ -26,7 +26,8 @@ Stop and ask the owner before a deploy, a rollback, a restore, a reboot, a payme
 - Comments say why, never what.
 - Rename an OpenTofu resource with a `moved` block and a comment with the reason.
 - Never delete a backup bucket, its lock or its lifecycle rule through OpenTofu. They carry `lifecycle { destroy = false }`, so removing an app from `apps` forgets them and leaves the dumps in place. `scripts/plan-guard.sh` refuses to forget any other type. To forget one, change the guard in the same pull request and say why.
-- A server is unlocked, resized, replaced or deleted only in a manual run of the infra workflow that names it: `unlock_server`, `resize_server`, `replace_server` or `destroy_server`. One input per run. Never widen what an input allows.
+- The infra workflow unlocks, resizes, replaces or deletes a server only in a manual run on the default branch that names it: `unlock_server`, `resize_server`, `replace_server` or `destroy_server`. One input per run. The plan must hold exactly one change of that kind for that name. A replacement or a delete needs a server that is already unlocked. Never widen what an input allows.
+- `scripts/plan-guard.sh` is an allowlist. When it cannot prove from the plan that a change is safe, it refuses. It sees one plan only. It cannot see a change by hand, a laptop apply or the rules of a lock that an earlier plan forgot. Do not claim more in the docs.
 - Docs use short sentences, active voice and numbered steps.
 
 ## Checks to run before a pull request

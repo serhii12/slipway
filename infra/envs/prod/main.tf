@@ -67,7 +67,8 @@ locals {
   # repo's CI reach that server only. An app with ci_enabled = false stays in
   # var.apps to keep its DNS record and its managed bucket. Without its entry,
   # the record is deleted and OpenTofu forgets the bucket, with its dumps in it.
-  ci_apps = { for app in var.apps : app.name => { repo = app.repo, servers = [app.server] } if app.ci_enabled }
+  # The module gets every app, so it can refuse one repo for two of them.
+  ci_apps = { for app in var.apps : app.name => { repo = app.repo, servers = [app.server], ci_enabled = app.ci_enabled } }
 }
 
 module "tailnet" {

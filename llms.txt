@@ -19,7 +19,7 @@
 - [deploy.yml](.github/workflows/deploy.yml): reusable build, smoke test, push, provenance and SBOM attestation, verify, kamal deploy and public SHA check
 - [rollback.yml](.github/workflows/rollback.yml): reusable guarded kamal rollback
 - [restore-drill.yml](.github/workflows/restore-drill.yml): reusable monthly restore drill
-- [infra.yml](.github/workflows/infra.yml): reusable OpenTofu plan, apply and drift check, with a guard on destructive plans
+- [infra.yml](.github/workflows/infra.yml): reusable OpenTofu plan, apply and drift check, with a guard on destructive plans and named runs on the default branch only
 - [backup-image.yml](.github/workflows/backup-image.yml): builds, tests, publishes and attests the backup image
 
 ## Code
@@ -28,7 +28,7 @@
 - [OpenTofu modules](infra/modules): Hetzner server, tailnet policy, Cloudflare DNS, TLS, WAF and rate limit, R2 backups, GitHub rules
 - [pin-slipway.sh](scripts/pin-slipway.sh): pins a caller repo to one Slipway commit
 - [rollback-guard.sh](scripts/rollback-guard.sh): refuses a rollback across a migration that can break the old code
-- [plan-guard.sh](scripts/plan-guard.sh): refuses a plan that harms a server or a backup without a named manual run
+- [plan-guard.sh](scripts/plan-guard.sh): refuses a plan that harms a server without a named manual run, or that deletes a backup or weakens its lock
 - [check-pins.sh](scripts/check-pins.sh): fails when two copies of a pin differ
 - [app-database.sh](scripts/app-database.sh): makes one app's database and roles on the shared Postgres
 - [Kamal lockfile](kamal/Gemfile.lock): the Kamal version and its gems with checksums

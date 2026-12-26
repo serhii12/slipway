@@ -4,8 +4,8 @@
 #
 # Plan and drift run code from a pull request or from a schedule. They use a
 # read-only identity and read-only provider tokens and never take the state
-# lock. Only apply holds write credentials, and only on main, in a protected
-# GitHub environment.
+# lock. Only apply holds write credentials, and only on the default branch, in a
+# protected GitHub environment.
 name: infra
 
 on:
@@ -53,7 +53,8 @@ on:
           Name of a server whose delete and rebuild protection this run turns
           off, after delete_protection = false in servers. It allows nothing
           else. Run it before replace_server or destroy_server. Only for a
-          manual plan or apply. Set at most one of the four.
+          manual plan or apply on the default branch. Set at most one of the
+          four. The plan must hold exactly one such change for that name.
         type: string
         default: ""
       resize_server:
@@ -62,19 +63,20 @@ on:
           server_type in servers. Hetzner powers it off for that. It also lets
           the run turn its backups off, which deletes the existing ones. It
           allows nothing else and needs no unlock. Only for a manual plan or
-          apply.
+          apply on the default branch.
         type: string
         default: ""
       replace_server:
         description: >-
           Name of an unlocked server to replace, with its tailnet key. Only for
-          a manual plan or apply. docs/host-replacement.md has the procedure.
+          a manual plan or apply on the default branch.
+          docs/host-replacement.md has the procedure.
         type: string
         default: ""
       destroy_server:
         description: >-
           Name of an unlocked server to delete for good, after its removal from
-          servers. Only for a manual plan or apply.
+          servers. Only for a manual plan or apply on the default branch.
         type: string
         default: ""
 
@@ -99,11 +101,16 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           UNLOCK: ${{ inputs.unlock_server }}
           RESIZE: ${{ inputs.resize_server }}
           REPLACE: ${{ inputs.replace_server }}
           DESTROY: ${{ inputs.destroy_server }}
         run: |
+          # An event without a repository, such as a schedule, leaves the
+          # branch empty. Then nothing counts as the default branch.
+          on_default_branch() { [ -n "$DEFAULT_BRANCH" ] && [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ]; }
           names=0
           for name in "$UNLOCK" "$RESIZE" "$REPLACE" "$DESTROY"; do
             [ -z "$name" ] || names=$((names + 1))
@@ -123,6 +130,11 @@ jobs:
               echo "::error::$1 works only in a manual plan or apply."
               exit 1
             fi
+            # A plan of another branch would show a step that the apply does not take.
+            if ! on_default_branch; then
+              echo "::error::$1 works only on the default branch. This is $REF."
+              exit 1
+            fi
           }
           check_server unlock_server "$UNLOCK"
           check_server resize_server "$RESIZE"
@@ -131,9 +143,9 @@ jobs:
           case "$MODE" in
             plan|drift) ;;
             apply)
-              # Apply runs only reviewed code from main, never a branch or a pull request.
-              if [ "$GITHUB_REF" != refs/heads/main ] || ! [[ "$EVENT" =~ ^(push|workflow_dispatch)$ ]]; then
-                echo "::error::apply runs only on a push or a manual run on refs/heads/main. This is $EVENT on $GITHUB_REF."
+              # Apply runs only reviewed code, never another branch or a pull request.
+              if ! on_default_branch || ! [[ "$EVENT" =~ ^(push|workflow_dispatch)$ ]]; then
+                echo "::error::apply runs only on a push or a manual run on the default branch. This is $EVENT on $REF."
                 exit 1
               fi
               ;;
@@ -201,7 +213,9 @@ jobs:
           tags: ${{ inputs.plan_tailnet_tag }}
 
       - name: Record the job env before the secrets arrive
-        run: compgen -e | sort >"$RUNNER_TEMP/env-before"
+        env:
+          ENV_BEFORE: ${{ runner.temp }}/env-before
+        run: compgen -e | sort >"$ENV_BEFORE"
 
       # The action can only export to the job env. A later step blanks every
       # name it added, so no step or post step after that sees them.
@@ -224,6 +238,10 @@ jobs:
       - name: Plan
         env:
           GITHUB_TOKEN: ${{ env.GITHUB_READ_TOKEN }}
+          # The job env holds whatever the secret store exports. The env of a
+          # step wins over it, so a secret with one of these names changes nothing.
+          EVENT: ${{ github.event_name }}
+          GUARD: ${{ github.workspace }}/.slipway/scripts/plan-guard.sh
           UNLOCK: ${{ inputs.unlock_server }}
           RESIZE: ${{ inputs.resize_server }}
           REPLACE: ${{ inputs.replace_server }}
@@ -237,22 +255,24 @@ jobs:
           tofu plan -input=false -lock=false "${args[@]}" -out=tfplan
           # The guard of the apply job runs here too, so a refusal shows up
           # before the merge. A pull request cannot name a server, and a manual
-          # apply needs the change on main. A strict guard would so block the
+          # apply needs the change on the default branch. A strict guard would so block the
           # merge for ever. With --advisory, a change that one manual run can
           # apply gives a warning and a note in the job summary. Everything else
           # still fails. A manual plan is as strict as the apply that follows it.
-          guard=("$GITHUB_WORKSPACE/.slipway/scripts/plan-guard.sh")
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then guard+=(--advisory); fi
+          guard=("$GUARD")
+          if [ "$EVENT" = pull_request ]; then guard+=(--advisory); fi
           # The plan JSON holds sensitive values in plain text. It goes to the
           # guard through a pipe only, never to the log or a file.
           tofu show -json tfplan \
-            | UNLOCK_SERVER="$UNLOCK" RESIZE_SERVER="$RESIZE" REPLACE_SERVER="$REPLACE" DESTROY_SERVER="$DESTROY" "${guard[@]}"
+            | GITHUB_EVENT_NAME="$EVENT" UNLOCK_SERVER="$UNLOCK" RESIZE_SERVER="$RESIZE" REPLACE_SERVER="$REPLACE" DESTROY_SERVER="$DESTROY" "${guard[@]}"
 
       - name: Remove the secrets from the job env
         if: always()
+        env:
+          ENV_BEFORE: ${{ runner.temp }}/env-before
         run: |
-          [ -f "$RUNNER_TEMP/env-before" ] || exit 0
-          comm -13 "$RUNNER_TEMP/env-before" <(compgen -e | sort) | while read -r name; do
+          [ -f "$ENV_BEFORE" ] || exit 0
+          comm -13 "$ENV_BEFORE" <(compgen -e | sort) | while read -r name; do
             echo "$name=" >>"$GITHUB_ENV"
           done
 
@@ -295,7 +315,9 @@ jobs:
           tags: ${{ inputs.plan_tailnet_tag }}
 
       - name: Record the job env before the secrets arrive
-        run: compgen -e | sort >"$RUNNER_TEMP/env-before"
+        env:
+          ENV_BEFORE: ${{ runner.temp }}/env-before
+        run: compgen -e | sort >"$ENV_BEFORE"
 
       # The action can only export to the job env. A later step blanks every
       # name it added, so no step or post step after that sees them.
@@ -314,7 +336,7 @@ jobs:
       - name: Init
         run: tofu init -input=false -lockfile=readonly -backend-config=backend.hcl
 
-      # Exit 2 means the live infrastructure no longer matches main.
+      # Exit 2 means the live infrastructure no longer matches the code.
       # HC_DRIFT_URL is an optional secret of the plan project. A run that never
       # gets here sends no ping, and the missed ping raises the alert.
       - name: Detect drift
@@ -328,7 +350,7 @@ jobs:
           rc=$?
           set -e
           if [ "$rc" -eq 2 ]; then
-            echo "::error::Drift: live infrastructure differs from the code on main."
+            echo "::error::Drift: live infrastructure differs from the code."
           fi
           if [ -n "$ping_url" ]; then
             [ "$rc" -eq 0 ] || ping_url+=/fail
@@ -339,9 +361,11 @@ jobs:
 
       - name: Remove the secrets from the job env
         if: always()
+        env:
+          ENV_BEFORE: ${{ runner.temp }}/env-before
         run: |
-          [ -f "$RUNNER_TEMP/env-before" ] || exit 0
-          comm -13 "$RUNNER_TEMP/env-before" <(compgen -e | sort) | while read -r name; do
+          [ -f "$ENV_BEFORE" ] || exit 0
+          comm -13 "$ENV_BEFORE" <(compgen -e | sort) | while read -r name; do
             echo "$name=" >>"$GITHUB_ENV"
           done
 
@@ -364,7 +388,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # The environment sets the OIDC subject to environment:<name>. Its
-    # deployment branch rule admits main only, and it can require a reviewer.
+    # deployment branch rule admits one branch only, and it can require a reviewer.
     environment: ${{ inputs.apply_environment }}
     # queue: max, so a later run never cancels a pending apply of merged code.
     concurrency:
@@ -425,7 +449,9 @@ jobs:
           tags: ${{ inputs.apply_tailnet_tag }}
 
       - name: Record the job env before the secrets arrive
-        run: compgen -e | sort >"$RUNNER_TEMP/env-before"
+        env:
+          ENV_BEFORE: ${{ runner.temp }}/env-before
+        run: compgen -e | sort >"$ENV_BEFORE"
 
       # The action can only export to the job env. A later step blanks every
       # name it added, so no step or post step after that sees them.
@@ -447,6 +473,9 @@ jobs:
       - name: Apply the reviewed code
         env:
           GITHUB_TOKEN: ${{ env.GITHUB_ADMIN_TOKEN }}
+          # As in the plan job, no secret may replace these values.
+          EVENT: ${{ github.event_name }}
+          GUARD: ${{ github.workspace }}/.slipway/scripts/plan-guard.sh
           UNLOCK: ${{ inputs.unlock_server }}
           RESIZE: ${{ inputs.resize_server }}
           REPLACE: ${{ inputs.replace_server }}
@@ -459,7 +488,7 @@ jobs:
           fi
           tofu plan -input=false -lock-timeout=5m "${args[@]}" -out=tfplan
           # The guard is always strict here. A merged unlock, resize, replacement or
-          # removal of a server so makes the apply of its push fail, and main
+          # removal of a server so makes the apply of its push fail, and the code
           # stays ahead of the live state until someone starts the manual run
           # that the message names. A plan covers the whole environment, so
           # every later push apply fails too, whatever it changes. That manual
@@ -469,13 +498,15 @@ jobs:
           # The plan JSON holds sensitive values in plain text. It goes to the
           # guard through a pipe only, never to the log or a file.
           tofu show -json tfplan \
-            | UNLOCK_SERVER="$UNLOCK" RESIZE_SERVER="$RESIZE" REPLACE_SERVER="$REPLACE" DESTROY_SERVER="$DESTROY" "$GITHUB_WORKSPACE/.slipway/scripts/plan-guard.sh"
+            | GITHUB_EVENT_NAME="$EVENT" UNLOCK_SERVER="$UNLOCK" RESIZE_SERVER="$RESIZE" REPLACE_SERVER="$REPLACE" DESTROY_SERVER="$DESTROY" "$GUARD"
           tofu apply -input=false -lock-timeout=5m tfplan
 
       - name: Remove the secrets from the job env
         if: always()
+        env:
+          ENV_BEFORE: ${{ runner.temp }}/env-before
         run: |
-          [ -f "$RUNNER_TEMP/env-before" ] || exit 0
-          comm -13 "$RUNNER_TEMP/env-before" <(compgen -e | sort) | while read -r name; do
+          [ -f "$ENV_BEFORE" ] || exit 0
+          comm -13 "$ENV_BEFORE" <(compgen -e | sort) | while read -r name; do
             echo "$name=" >>"$GITHUB_ENV"
           done
