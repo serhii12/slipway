@@ -8,8 +8,8 @@ Each server runs one shared Postgres 18.7 and one OpenTelemetry collector for th
 
 Each deploy does these steps:
 
-1. Build the image once, tagged with the full commit SHA.
-2. Run that exact image against an empty Postgres. It must migrate, answer 200 on `/up` and report the SHA on `/version.json`.
+1. Build the image once, tagged with the full commit SHA. A later run of the same commit reuses the image if its provenance verifies.
+2. Run that exact image against an empty Postgres. It must answer 200 on `/up` and report the SHA on `/version.json`.
 3. Push the tested image to GHCR.
 4. Write an SBOM of the pushed digest. Sign build provenance and the SBOM as GitHub artifact attestations.
 5. Verify the provenance of that digest. A failed check stops the deploy.
@@ -76,11 +76,13 @@ Slipway hardcodes no account. You set these values.
 | Value | Where you set it |
 |---|---|
 | GHCR owner | Taken from the repo owner at run time. Images are `ghcr.io/<owner>/<app>` and `ghcr.io/<owner>/<slipway repo>-backup`. |
-| App name, app folder, public URL | Inputs `app`, `app_dir`, `app_url` of the deploy, rollback and drill workflows |
+| App name, app folder, public URL | Inputs `app`, `app_dir`, `app_url` of the deploy, rollback and drill workflows. `app` must equal `service` in `config/deploy.yml`, or the deploy stops. |
 | Infisical environment | Input `environment`, default `prod` |
 | Infisical URL | Input `infisical_url`, then the GitHub variable `INFISICAL_API_URL`, then `https://app.infisical.com`. Set the variable in each repo for a self-hosted Infisical. |
-| Provenance and SBOM | Input `attest`, default `true`. A private repo on GitHub Free, Pro or Team sets `false`. |
-| First deploy | Input `first_deploy`, default `false`. Set `true` for the first deploy of an app only. |
+| Provenance and SBOM | Input `attest`, default `true`. A private repo on GitHub Free, Pro or Team sets `false`. Then every run builds the image again. |
+| Commit to deploy | Input `sha` of the deploy workflow: a full 40-character SHA on the default branch. Empty means the commit that CI tested, or the commit of the run. |
+| First deploy | Input `first_deploy`, default `false`. Set `true` only for the first deploy of an app, or its first deploy onto a replaced server. |
+| Limits of the drill's scratch Postgres | Inputs `scratch_memory`, default `512m`, and `scratch_cpus`, default `1`, of the drill workflow |
 | Migrations folder, rollback host | Inputs `migrations_dir` and `host` of the rollback workflow |
 | `TS_CLIENT_ID`, `TS_AUDIENCE` | GitHub variables in each service repo. The infra outputs `ts_client_ids` and `ts_audiences` give them per app. |
 | `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT` | GitHub variables in each service repo: the app's deploy identity and project |
@@ -172,17 +174,21 @@ Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pi
     ```sh
     export KAMAL_REGISTRY_PASSWORD="$(gh auth token)"
     infisical run --env=prod --projectId=<id of project slipway-platform> -- kamal accessory boot all -d <server>
-    kamal registry logout
+    kamal registry logout -d <server>
     ```
 
 Infisical Free allows 5 identities, and human users count. Slipway needs 2 for the infra repo and 2 for each app. So Free holds you and one app. Before you add the second app, move to a self-hosted Infisical with [docs/self-hosted-infisical.md](docs/self-hosted-infisical.md). On Infisical Pro, every identity costs $20 to $23 a month.
 
 ## Adopt Slipway in a new service
 
-Do these steps for each new app, in its own repo. The app must already serve `GET /up` and `GET /version.json` and accept `ARG GIT_SHA` in its Dockerfile. The image must have a command that applies every pending migration and exits. With only `DATABASE_URL` and `PORT` set, as in the CI smoke test, the image must also migrate an empty database at start.
+Do these steps for each new app, in its own repo. The app must already serve `GET /up` and `GET /version.json` and accept `ARG GIT_SHA` in its Dockerfile. The image must have a command that applies every pending migration and exits. The pre-deploy hook runs it as the owner role.
+
+On the server, the app must not migrate at start. Its role `<db>_app` has no DDL rights. A start that runs DDL stops with `permission denied for schema public`, and the deploy fails after about two minutes.
+
+The CI smoke test runs no hook. It starts the image as a superuser on an empty database, with only `DATABASE_URL` and `PORT` set. If your `/up` needs the schema, the start command may apply pending migrations there. When nothing is pending, it must run no DDL, not even `CREATE TABLE IF NOT EXISTS`.
 
 1. Copy `templates/service/.github/`, `templates/service/config/deploy.yml`, `templates/service/.kamal/secrets` and `templates/service/.kamal/hooks/pre-deploy` into the service repo. Keep the hook executable.
-2. Replace every `<...>` value in those files. Use a `service` name that no other app on the server uses. Set `MIGRATIONS_TABLE` and `MIGRATIONS_COLUMN` for your migration tool. The template lists common tools. Set `migrate_command` in the hook.
+2. Replace every `<...>` value in those files. Use a `service` name that no other app on the server uses. Write it as plain text, and give the `app` input of each workflow the same name. Set `MIGRATIONS_TABLE` and `MIGRATIONS_COLUMN` for your migration tool. The template lists common tools. Set `migrate_command` in the hook.
 3. Keep the `permissions` block of each job in the copied workflows. A called workflow gets no more permissions than its caller grants. If the repo is private and not on GitHub Enterprise Cloud, set `attest: false`, because GitHub does not support attestations there.
 4. Read the IDs of the service repo as in [Find the OIDC subject of a repo](#find-the-oidc-subject-of-a-repo).
 5. Add the app to `apps.auto.tfvars.json` in the infra repo, with its `repo` value. Merge. The infra workflow creates the DNS record, the bucket `<prefix>-<app>` with its lock, the tag `tag:ci-<app>` and the app's Tailscale identity. The apply log ends with the outputs `ts_client_ids`, `ts_audiences` and `backup_buckets`.
@@ -195,6 +201,8 @@ Do these steps for each new app, in its own repo. The app must already serve `GE
    | `DATABASE_URL` | `postgres://<db>_app:<password>@platform-db:5432/<db>?sslmode=require` |
    | `MIGRATE_DATABASE_URL` | `postgres://<db>_owner:<password>@platform-db:5432/<db>?sslmode=require` |
    | `BACKUP_DATABASE_URL` | `postgres://<db>_backup:<password>@platform-db:5432/<db>?sslmode=require` |
+
+   If the app uses node-postgres (`pg`), end `DATABASE_URL` and `MIGRATE_DATABASE_URL` with `?uselibpqcompat=true&sslmode=require`. Without the first parameter, node-postgres checks the certificate and fails with `self-signed certificate`. CI does not show this fault, because the smoke test uses `sslmode=disable`. Leave `BACKUP_DATABASE_URL` as it is. `pg_dump` refuses that parameter.
 
 9. Create the project `<app>-drill` with the environment `prod`. At `/`, add `AGE_IDENTITY`, the secret key line of step 7. Delete `<app>-backup.txt`.
 10. Create the machine identity `<app>-deploy` with OIDC auth, as in platform step 12. Set the subject to `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main` and the claim `job_workflow_ref` to `OWNER/slipway/.github/workflows/*@*`. Add it to the project `<app>` with the role Viewer, and to no other project.
@@ -238,7 +246,7 @@ Do these steps for each new app, in its own repo. The app must already serve `GE
 
 ## What is not verified yet
 
-These items need a live run on a throwaway server.
+[tests/e2e](tests/e2e/README.md) runs the kit on one machine with local stand-ins for the accounts. These items need a live run on a throwaway server.
 
 - `kamal deploy --skip-push --version=<sha>` with both flags together.
 - The server pulling from GHCR with the job's `GITHUB_TOKEN`.
@@ -252,6 +260,9 @@ These items need a live run on a throwaway server.
 - The OpenTofu S3 lockfile on R2.
 - Healthchecks.io and UptimeRobot traffic through the Cloudflare-only firewall.
 - `actions/attest` and `gh attestation verify` on a real deploy, including the `job.workflow_*` values in `toJSON(job)` inside a reusable workflow.
+- The registry lookup of the deploy workflow on GHCR, most of all its answer for a package that does not exist yet. `tests/deploy-image.sh` uses a local registry.
+- The reuse of a verified image in a second run of the same commit.
+- The deploy path on amd64. The local pass ran on arm64.
 - Syft reading a private GHCR image with the credentials from `docker login`.
 - The WAF and rate-limit rulesets on a real Free zone, where Cloudflare may already have a managed WAF ruleset.
 - Zone-level Authenticated Origin Pulls. No Slipway origin verifies the certificate yet.

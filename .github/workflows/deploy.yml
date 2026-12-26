@@ -347,8 +347,8 @@ jobs:
             --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             -t "$IMAGE" "$APP_DIR"
 
-      # Only DATABASE_URL and PORT: the image must start, run every migration
-      # on an empty database and turn ready with nothing else set.
+      # Only DATABASE_URL and PORT: the image must turn ready on an empty
+      # database with nothing else set. The pre-deploy hook does not run here.
       - name: Smoke-test the exact image
         if: steps.tip.outputs.skip != 'true'
         run: |

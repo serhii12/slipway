@@ -127,7 +127,7 @@ Do not use this for the server that runs the self-hosted Infisical. Step 4 cuts 
    ```sh
    export KAMAL_REGISTRY_PASSWORD="$(gh auth token)"
    infisical run --env=prod --projectId=<id of project slipway-platform> -- kamal accessory boot all -d <server>
-   kamal registry logout
+   kamal registry logout -d <server>
    ```
 
 10. For each app, from a Slipway checkout, make its empty database and roles. If the app has its own `--statement-timeout`, `--idle-in-transaction-timeout` or `--connection-limit`, pass the same flags here. A run without them sets the defaults again.
@@ -147,7 +147,7 @@ Do not use this for the server that runs the self-hosted Infisical. Step 4 cuts 
 
 12. For each app, restore the dump. Use [restore.md](restore.md), section "If the whole server is gone".
 
-13. For each app, deploy its last live SHA again. Re-run the last successful deploy workflow in the GitHub Actions tab.
+13. For each app, deploy its last live SHA again. In the service repo, open Actions, then the `deploy` workflow. Run it on `main` with `sha` set to that SHA and `first_deploy` set to `true`. The new server cannot answer `/version.json` yet, so a run without `first_deploy` stops.
 
 14. For each app, run the `release-check` skill.
 

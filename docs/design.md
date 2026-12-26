@@ -58,13 +58,15 @@ The auth key sits in `user_data`, in server metadata and in OpenTofu state. That
 
 ## Every release is one image with one name
 
-The deploy workflow builds the image once and tags it with the full commit SHA. It runs that exact image against an empty Postgres, with only `DATABASE_URL` and `PORT` set. The app must run every migration, answer 200 on `/up` and report the SHA on `/version.json`. Then the workflow pushes the image. Nothing rebuilds it later. Release engineering at Google argues for the same property: each release is a known, reproducible artifact [10].
+The deploy workflow builds the image once and tags it with the full commit SHA. It runs that exact image against an empty Postgres, with only `DATABASE_URL` and `PORT` set. The image must answer 200 on `/up` and report the SHA on `/version.json`. Then the workflow pushes the image. Release engineering at Google argues for the same property: each release is a known, reproducible artifact [10].
+
+With `attest: true`, a later run of the same commit reuses the image. The workflow asks the registry API for the tag. A 200 means that the image exists. A 404 starts a build. Any other answer stops the run, because a wrong guess could put a new digest under a live tag. The provenance of an existing image must verify before the image runs, or the run stops. Its `service` label must name the app too. Kamal refuses an image without that label, so the run builds such an image again. With `attest: false`, nothing proves who pushed an image, so every run builds the commit again and the tag gets a new digest.
 
 Every third-party action is pinned to a full commit SHA. In March 2025, attackers moved the tags of `tj-actions/changed-files`, and repos that used tags leaked CI secrets (CVE-2025-30066) [11]. GitHub recommends full-length SHA pins [12]. Dependabot moves the pins forward on purpose, after a cooldown.
 
 ## Every image has a signed provenance and an SBOM
 
-After the push, the deploy workflow reads the image digest from the registry. Syft writes an SPDX SBOM of that digest. Then `actions/attest` signs two attestations for the digest: SLSA build provenance and the SBOM [42]. Before `kamal deploy`, `gh attestation verify` checks the provenance of the same digest. A failed check stops the deploy.
+After the push, the deploy workflow reads the digest of the local image. The registry must name the same digest for the tag. Syft writes an SPDX SBOM of that digest. Then `actions/attest` signs two attestations for the digest: SLSA build provenance and the SBOM [42]. Before `kamal deploy`, `gh attestation verify` checks the provenance of the same digest. A failed check stops the deploy.
 
 Slipway uses GitHub artifact attestations, not cosign keyless. Both sign with a short-lived Sigstore certificate from the OIDC token of the job. GitHub attestations need fewer parts.
 
@@ -73,9 +75,9 @@ Slipway uses GitHub artifact attestations, not cosign keyless. Both sign with a 
 - GitHub stores the attestations, so nothing extra goes to the registry.
 - In a private repo, GitHub signs with its own Sigstore instance, which has no public transparency log [43]. Cosign keyless sends each signing event to the public Rekor log [44]. That would publish the names of private repos.
 
-GitHub Free, Pro and Team support attestations in public repos only. A private repo needs GitHub Enterprise Cloud [45]. A private service repo on a different plan must set `attest: false`. Then the deploy shows a warning and runs without provenance.
+GitHub Free, Pro and Team support attestations in public repos only. A private repo needs GitHub Enterprise Cloud [45]. A private service repo on a different plan must set `attest: false`. Then the deploy shows a warning, runs without provenance and never reuses an image.
 
-A reusable workflow signs as itself, not as the caller. `gh` then requires a check of the signer workflow [46]. The verify step reads the Slipway repo, workflow file and commit from `job.workflow_repository`, `job.workflow_file_path` and `job.workflow_sha` [47]. It passes them as `--signer-workflow` and `--signer-digest`. It also refuses attestations from self-hosted runners. GitHub rates attestations alone at SLSA Build Level 2. A reusable workflow gives the build isolation that Level 3 asks for [43].
+A reusable workflow signs as itself, not as the caller. `gh` then requires a check of the signer workflow [46]. The verify step reads the Slipway repo, workflow file and commit from `job.workflow_repository`, `job.workflow_file_path` and `job.workflow_sha` [47]. It passes them as `--signer-workflow` and `--signer-digest`. The check of a reused image leaves out `--signer-digest`, because an older Slipway commit can have signed it. It also refuses attestations from self-hosted runners. GitHub rates attestations alone at SLSA Build Level 2. A reusable workflow gives the build isolation that Level 3 asks for [43].
 
 Kamal pulls by tag, not by digest. Just before `kamal deploy`, the workflow reads the tag again. It stops if the tag names a different digest. Deploys and rollbacks of one app share one concurrency group in every environment, so two Slipway runs never push the same tag at once. A push from another workflow, after that check and before the pull on the server, can still change the image. Only a token with `packages: write` on the app repo can do that push.
 
@@ -202,7 +204,7 @@ actionlint 1.7.12 does not know the `queue` key yet. CI ignores that one message
 
 kamal-proxy calls `GET /up` on the new container once per second and moves traffic only after a 200 [17]. If `/up` never turns 200 before `deploy_timeout`, the deploy fails and traffic stays on the old container [18].
 
-So `/up` is a readiness check. It returns 200 only after the schema is current and the database answers. In production, `.kamal/hooks/pre-deploy` runs the migrations as `<db>_owner` in a container of its own, before the new app container starts [74]. The app container holds only the `<db>_app` URL. The smoke test in CI gives the image one superuser URL to an empty database. So the image must also migrate at start when it has only that URL. It checks no cache and no third-party API. A readiness check that depends on a shared service can pull every instance out of routing at once [19].
+So `/up` is a readiness check. It returns 200 only after the schema is current and the database answers. In production, `.kamal/hooks/pre-deploy` runs the migrations as `<db>_owner` in a container of its own, before the new app container starts [74]. The app container holds only the `<db>_app` URL. That role has no DDL rights, so the app must not migrate at start on the server. The smoke test in CI runs no hook and gives the image one superuser URL to an empty database. An image whose `/up` needs the schema may apply pending migrations at start there. When nothing is pending, its start must run no DDL. `/up` checks no cache and no third-party API. A readiness check that depends on a shared service can pull every instance out of routing at once [19].
 
 Kamal 2.13.0 requires kamal-proxy 0.10.5 and refuses accessory ports without a bind address [20]. Slipway publishes no accessory port. Run `kamal proxy reboot` once per server after the upgrade.
 
@@ -212,11 +214,11 @@ Automatic Let's Encrypt in Kamal works for one server only [17]. Slipway serves 
 
 Kamal's exit code proves that the server took the container. Visitors reach the app through Cloudflare, DNS and TLS, which Kamal never checks. The last step polls the public `/version.json` until it reports the new SHA, for up to five minutes.
 
-Before the build, the deploy checks that its commit is on the default branch. A tag or a fork branch with the same name cannot slip in through `workflow_run`. Then it reads the live SHA from the same URL. If production runs a newer commit, the deploy skips. If the live SHA cannot be read, the deploy stops. A guess there could put an older commit over a newer one. Only the first deploy of an app, with `first_deploy: true`, goes on without a live SHA.
+Before the build, the deploy checks that its commit is on the default branch. A tag or a fork branch with the same name cannot slip in through `workflow_run`. Then it reads the live SHA from the same URL. If production runs a newer commit, the deploy skips. If the live SHA cannot be read, the deploy stops. A guess there could put an older commit over a newer one. Only the first deploy of an app, or its first deploy onto a replaced server, goes on without a live SHA. It needs `first_deploy: true`.
 
 ## Many apps share one server
 
-Each app has its own Kamal `service` name and its own `proxy.host`. Accessories get the name `<service>-<accessory>` on the `kamal` network [22]. Each app keeps its own backup accessory, `<app>-backup`. The database and the collector are shared, as the next section tells.
+Each app has its own Kamal `service` name and its own `proxy.host`. The `app` input of the deploy must equal `service`, because Kamal compares the image label with it. Accessories get the name `<service>-<accessory>` on the `kamal` network [22]. Each app keeps its own backup accessory, `<app>-backup`. The database and the collector are shared, as the next section tells.
 
 ## One Postgres per server
 
@@ -319,7 +321,7 @@ A rollback restores code only. `kamal rollback` starts an older image that is st
 
 1. It refuses when the migrations folder is empty or missing. A wrong path gives an empty diff, and an empty diff looks safe.
 2. It reads every commit between the target and HEAD, not only the two ends. A contract that ran and was then squashed away still counts. Renames count as a delete and an add.
-3. It looks for destructive statements in every added, changed or removed migration, with or without a marker. It matches `DROP`, `RENAME`, `TRUNCATE`, a column type change, and the same helpers of Rails and Alembic. Case is ignored, and a statement may span lines.
+3. It looks for destructive statements in every added, changed or removed migration, with or without a marker. It matches `DROP`, `RENAME`, `TRUNCATE`, a column type change, and the same helpers of Rails and Alembic. It also matches a new rule that can reject what the old code writes, such as `SET NOT NULL`, a constraint or a unique index. This is a text search, not a proof. Case is ignored, and a statement may span lines.
 4. It reads the live schema version from the database through the backup container, as the read-only role `<db>_backup` on the shared Postgres. The live commit cannot prove the schema: a failed deploy can migrate the database and still leave the old container live.
 5. A risky migration whose number is above the live version never ran, so it does not block. One at or below the live version blocks, and nothing overrides that.
 6. When the guard cannot tell, it refuses and says why. An operator who checked by hand can set `confirm_unapplied_migrations`.
@@ -353,7 +355,9 @@ A key holder can still upload a well-formed dump with a current name. The drill 
 
 The restored database is a full copy of production. The drill starts it on a new Docker network with `--internal`, which has no route to any other network [67]. Only the app's backup container joins it. The Postgres password is new for each run, and the job masks it.
 
-If the runner dies, nothing runs the cleanup. So Postgres runs under `timeout`, which stops it after 45 minutes, and `--rm` then deletes the container and its volume. The next drill removes any network or container that a dead run left.
+If the runner dies, nothing runs the cleanup. So Postgres runs under `timeout`, which stops it after 45 minutes, and `--rm` then deletes the container and its volume. The next drill of the same app removes any network or container that a dead run left.
+
+The scratch Postgres shares the server with the live apps. So it has a cap of 512 MB of memory and 1 CPU by default. The inputs `scratch_memory` and `scratch_cpus` change the caps. The app counts in [How many apps fit on one server](#how-many-apps-fit-on-one-server) leave no room for it on CPX32 and CPX42, so run one app less there or lower the cap. Only one drill runs on a server at a time. A drill waits up to 20 minutes for another one, then it fails.
 
 The image marks itself unhealthy when no backup succeeded for 26 hours. `kamal accessory details` shows that. Healthchecks.io stays the alarm.
 

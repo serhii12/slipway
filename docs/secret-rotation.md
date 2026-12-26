@@ -26,7 +26,7 @@ Only the app's deploy identity can read this project.
 | `RCLONE_CONFIG_R2_ACCESS_KEY_ID`, `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` | platform owner | object read and write on the bucket `<prefix>-<app>` only | 90 days after creation |
 | `HC_PING_URL`, `HC_DRILL_URL` | app owner | one Healthchecks.io check each | only after a leak |
 
-Each URL is `postgres://<role>:<password>@platform-db:5432/<db>?sslmode=require`. `<db>` is the app name with dashes changed to underscores. Each password is at least 24 characters from `A-Z a-z 0-9 . _ ~ -`. `openssl rand -hex 32` makes one. `scripts/app-database.sh` refuses other characters, because they would need escaping.
+Each URL is `postgres://<role>:<password>@platform-db:5432/<db>?sslmode=require`. `<db>` is the app name with dashes changed to underscores. Each password is at least 24 characters from `A-Z a-z 0-9 . _ ~ -`. `openssl rand -hex 32` makes one. An app that uses node-postgres also needs `uselibpqcompat=true` in the first two URLs, as the [README](../README.md#adopt-slipway-in-a-new-service) tells in step 8. `scripts/app-database.sh` refuses other characters, because they would need escaping.
 
 ## Platform service secrets, Infisical project `slipway-platform`
 
@@ -93,7 +93,7 @@ The app's open connections keep working after a password change, because Postgre
    DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>
    ```
 
-4. Re-run the last deploy workflow. The app reads the new URL.
+4. Re-run the last deploy workflow. The app reads the new URL. With `attest: true`, the run verifies the image of that commit and deploys it without a build. With `attest: false`, it builds the commit again, so the tag gets a new digest.
 5. From the app repo, reboot the backup accessory. Accessories read new env only on reboot. Kamal logs in to GHCR first, so give it a token with `read:packages`, then log out.
 
    ```sh
