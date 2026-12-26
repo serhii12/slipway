@@ -47,6 +47,7 @@ ssh-keygen -F "$host" >/dev/null 2>&1 || ssh-keyscan -T 15 "$host" >>~/.ssh/know
 
 echo "pre-deploy: migrating with $image:$KAMAL_VERSION on $host"
 # Migration tools often write a cache or a lock file, and the root is read-only.
+# Docker mounts this /tmp noexec. Use --tmpfs /tmp:exec if a tool runs a file from it.
 DATABASE_URL="$MIGRATE_DATABASE_URL" DOCKER_HOST="ssh://$user@$host" docker run --rm --network kamal \
   --memory "$migrate_memory" --tmpfs /tmp \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \

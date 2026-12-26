@@ -367,7 +367,6 @@ grep -qx '/backup/fail' "$WORK/hc.log" || fail "backup did not ping /fail"
 [ "$(find "$WORK/bucket-alpha" -type f | wc -l)" = "$before" ] || fail "a failed backup uploaded files"
 pass "failed backup pings /fail, exits non-zero and uploads nothing"
 
-# A pg_dump that fails mid-pipe (as a version mismatch does) is not hidden by age's exit code.
 # --- The start delay is the same each night, and comes before the start ping.
 mkdir -p "$WORK/sleepshim"
 cat >"$WORK/sleepshim/sleep" <<SH
@@ -377,7 +376,7 @@ echo "\$1" >>"$WORK/slept"
 SH
 chmod 0755 "$WORK/sleepshim/sleep"
 sum="$(printf alpha | cksum)"
-for jitter in 1800 1800 oops; do
+for jitter in 1800 1800 oops 90000 7201; do
   rm -f "$WORK"/bucket-alpha/alpha/* "$WORK/slept"
   : >"$WORK/hc.log"
   in_backup alpha backup.sh PATH="$WORK/sleepshim:${shim_path#"$WORK/shim:"}" BACKUP_JITTER_SECONDS="$jitter" </dev/null >/dev/null 2>&1 \
@@ -386,8 +385,9 @@ for jitter in 1800 1800 oops; do
   [ ! -s "$WORK/pings-at-sleep" ] || fail "backup pinged before its start delay"
 done
 before="$(find "$WORK/bucket-alpha" -type f | wc -l)"
-pass "the start delay comes from the app name, and a bad value falls back to the default"
+pass "the start delay comes from the app name, and a bad or too long value falls back to the default"
 
+# A pg_dump that fails mid-pipe (as a version mismatch does) is not hidden by age's exit code.
 mkdir -p "$WORK/failshim"
 printf '#!/bin/sh\necho "pg_dump: server version mismatch" >&2\nexit 1\n' >"$WORK/failshim/pg_dump"
 chmod 0755 "$WORK/failshim/pg_dump"

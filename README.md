@@ -131,7 +131,7 @@ Only the plan subject has a wildcard, and only after the repo ID. The plan ident
 
 ## Set up the platform once
 
-Do these steps once per platform. The scripts need bash 4 or newer. On macOS, run `brew install bash`. Keep the filled-in infra files in a private repo. Account IDs are not secrets, but they map your setup.
+Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pins.sh` need bash 4 or newer. On macOS, run `brew install bash`. Keep the filled-in infra files in a private repo. Account IDs are not secrets, but they map your setup.
 
 1. Create two Cloudflare accounts: one serves traffic, one holds backups and OpenTofu state.
 2. Create a Hetzner project for production only.
@@ -198,7 +198,7 @@ Do these steps for each new app, in its own repo. The app must already serve `GE
 13. In the service repo, set the GitHub variables `TS_CLIENT_ID` and `TS_AUDIENCE` (from step 5), `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT`. Add no Actions secrets.
 14. From a Slipway checkout, run `scripts/pin-slipway.sh <tag or SHA> <service repo>`. Read the diff. A SHA must be a commit on the default branch of the Slipway repo. `--allow-unmerged` skips that check. Use it only for a commit that you reviewed.
 15. Run it again with `--write`.
-16. From a Slipway checkout, on a machine on the tailnet, make the app's database and roles on the server's shared Postgres. The script reads the three URLs and sends the SQL on stdin. A second run changes only the passwords. It sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app` only. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. Pass the same flags on every run, because each run sets both.
+16. From a Slipway checkout, on a machine on the tailnet, make the app's database and roles on the server's shared Postgres. The script reads the three URLs and sends the SQL on stdin. It sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app` only. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. A second run changes only the passwords, the two timeouts and the connection limit. Pass the same flags on every run, because each run sets all three.
 
     ```sh
     DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>

@@ -7,11 +7,11 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 ### Changes that need action
 
 - App names must not end in `-app`, `-owner` or `-backup`. `scripts/app-database.sh` and the rollback workflow refuse such a name. The group role of such an app has the name of a login role of another app.
-- `scripts/app-database.sh` sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app`. They apply at the next run of the script, to new connections. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. Pass the same flags on every run. `0` turns one off.
+- `scripts/app-database.sh` sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app`. They apply at the next run of the script, to new connections. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. Pass the same flags on every run, in a password rotation too. A run without them sets the defaults again. `0` turns one off.
 - The nightly backup of each app starts up to 30 minutes after 03:00 UTC. The delay comes from the app name. Run a backup by hand with `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`.
 - `scripts/pin-slipway.sh` refuses a full SHA that is not a commit on the default branch of the Slipway repo. `--allow-unmerged` skips the check.
-- `scripts/pin-slipway.sh`, `scripts/check-pins.sh` and `scripts/app-database.sh` need bash 4 or newer. On macOS, run `brew install bash`.
-- The pre-deploy hook template caps the migration container at 512 MB and gives it a writable `/tmp`. Copy the new hook to get both. Raise `migrate_memory` if a migration exits with 137.
+- `scripts/pin-slipway.sh` and `scripts/check-pins.sh` need bash 4 or newer, and say so. On macOS, run `brew install bash`.
+- The pre-deploy hook template caps the migration container at 512 MB and gives it a writable `/tmp`. Copy the new hook to get both. Raise `migrate_memory` if a migration exits with 137. The `/tmp` is `noexec`.
 
 ### Fixed
 

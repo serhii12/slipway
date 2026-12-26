@@ -84,6 +84,10 @@ if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
     git clone -q --bare --filter=tree:0 --single-branch "$url" "$clone/repo" \
       || { echo "Cannot read the default branch of $url." >&2; exit 1; }
     # No lazy fetch: a missing commit must stay missing, not come from a fork.
+    # Git before 2.45 ignores GIT_NO_LAZY_FETCH, so the clone also forgets
+    # that its remote can serve missing objects.
+    git -C "$clone/repo" config --unset remote.origin.promisor || true
+    git -C "$clone/repo" config --unset remote.origin.partialclonefilter || true
     # A tag object has a SHA too, but a workflow pin must name a commit.
     export GIT_NO_LAZY_FETCH=1
     if [ "$(git -C "$clone/repo" cat-file -t "$sha" 2>/dev/null)" != commit ] \

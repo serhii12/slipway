@@ -102,7 +102,7 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
     SQL
     ```
 
-11. Apply the database settings and grants again. A rename keeps the settings of the new database, not the old one: its connection limit, the `REVOKE` from `PUBLIC` and the `CONNECT` grants. Run the script from the Slipway checkout, with the app's URLs.
+11. Apply the database settings and grants again. A rename keeps the settings of the new database, not the old one: its connection limit, the `REVOKE` from `PUBLIC` and the `CONNECT` grants. Run the script from the Slipway checkout, with the app's URLs. If the app has its own `--statement-timeout`, `--idle-in-transaction-timeout` or `--connection-limit`, pass the same flags here. A run without them sets the defaults again.
 
     ```sh
     infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh "$APP"

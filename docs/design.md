@@ -200,7 +200,7 @@ Two rules keep an app in its own database. Each one alone is enough.
 
 ### How a new app gets its database
 
-Slipway runs `scripts/app-database.sh` from a machine on the tailnet, under `infisical run` for the app's project. The script reads the three URLs of the app, checks them, and sends idempotent SQL to `docker exec -u postgres platform-db psql`. A second run changes only the passwords, so the same command rotates them.
+Slipway runs `scripts/app-database.sh` from a machine on the tailnet, under `infisical run` for the app's project. The script reads the three URLs of the app, checks them, and sends idempotent SQL to `docker exec -u postgres platform-db psql`. A second run changes only the passwords, the two timeouts and the connection limit, so the same command rotates the passwords.
 
 Every app shares one Postgres, so a stuck query or a forgotten transaction of one app holds locks and connections that the others need. The script sets `statement_timeout` and `idle_in_transaction_session_timeout` on `<db>_app`. The flags `--statement-timeout` and `--idle-in-transaction-timeout` change them, and `0` turns one off. The owner and backup roles have no timeout, because a migration or a `pg_dump` can run for a long time.
 
@@ -280,7 +280,7 @@ In January 2017, GitLab lost production data, and then found that its backups ha
 
 Dumps are encrypted with age to a public key [29]. The private key lives in Infisical and reaches the drill on stdin only. R2 has no object versioning [30], so a bucket lock blocks delete and overwrite. The lock lasts at least 35 days, so every dump outlives the next monthly drill. A lock wins over lifecycle rules, so the 42-day expiry never removes a locked dump [31].
 
-Every backup container on a server has the same crontab and the same Postgres. So `backup.sh` first waits a fixed time that it derives from the app name, up to `BACKUP_JITTER_SECONDS` (default 1800). The dumps start between 03:00 and 03:30 UTC, and each app starts at the same minute every night. `BACKUP_JITTER_SECONDS=0` turns the delay off for a run by hand.
+Every backup container on a server has the same crontab and the same Postgres. So `backup.sh` first waits a fixed time that it derives from the app name, up to `BACKUP_JITTER_SECONDS` (default 1800, at most 7200). The dumps start between 03:00 and 03:30 UTC, and each app starts at the same minute every night. `BACKUP_JITTER_SECONDS=0` turns the delay off for a run by hand.
 
 ### The drill demands an exact match
 

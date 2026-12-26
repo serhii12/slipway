@@ -231,6 +231,7 @@ jobs:
         run: |
           # curl -f accepts a redirect, so compare the status itself. A deadline,
           # not a count, keeps this at five minutes when every request hangs.
+          SECONDS=0
           while [ "$SECONDS" -lt 300 ]; do
             LIVE="$(curl -fsS -m 10 "$APP_URL/version.json" | jq -r .sha || true)"
             UP="$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$APP_URL/up" || true)"

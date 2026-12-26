@@ -86,7 +86,7 @@ The app's open connections keep working after a password change, because Postgre
 
 1. Create a new password: `openssl rand -hex 32`.
 2. Update the URL in the Infisical project `<app>`: `DATABASE_URL`, `MIGRATE_DATABASE_URL` or `BACKUP_DATABASE_URL`.
-3. From a Slipway checkout on the tailnet, set the passwords on the server. The script sets all three from the URLs, so the unchanged ones stay the same.
+3. From a Slipway checkout on the tailnet, set the passwords on the server. The script sets all three from the URLs, so the unchanged ones stay the same. If the app has its own `--statement-timeout`, `--idle-in-transaction-timeout` or `--connection-limit`, pass the same flags here. A run without them sets the defaults again.
 
    ```sh
    DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>

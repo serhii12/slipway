@@ -4,7 +4,8 @@
 #
 # Creates or updates the database and the roles of one app on the shared
 # Postgres of a server. Every statement checks first, so a second run
-# changes only the passwords. Run it from a machine on the tailnet, with the
+# changes only the passwords, the two timeouts and the connection limit, to
+# the values of that run. Run it from a machine on the tailnet, with the
 # app's three URLs from its Infisical project:
 #
 #   DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod \
@@ -26,7 +27,8 @@
 #   --statement-timeout            default 60s, for <db>_app only
 #   --idle-in-transaction-timeout  default 5min, for <db>_app only
 # TIME is a number with ms, s, min or h, for example 90s. 0 turns the timeout
-# off. Every run sets both, so pass a non-default value on every run.
+# off. Every run sets both and the connection limit, so pass a non-default
+# value on every run.
 # A new value applies to new connections only.
 #
 # The SQL goes to `docker exec -u postgres <container> psql` on stdin, over
@@ -34,7 +36,7 @@
 # OpenTofu state, and Postgres needs no superuser login over the network.
 set -euo pipefail
 
-usage() { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 container=platform-db
 db_limit=30
@@ -65,7 +67,7 @@ case "$app" in
 esac
 db="${app//-/_}"
 case "$db" in
-  postgres|template0|template1|pg_*) die "$db is a name that Postgres reserves." ;;
+  postgres|template0|template1|pg|pg_*) die "$db is a name that Postgres reserves." ;;
 esac
 [[ "$db_limit" =~ ^[1-9][0-9]{0,3}$ ]] || die "--connection-limit must be a number from 1 to 9999."
 [[ "$container" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "--container must be a container name."

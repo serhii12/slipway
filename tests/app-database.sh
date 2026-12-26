@@ -71,6 +71,12 @@ accepted myapp
 accepted shop-app-api
 pass "refuses names that end in -app, -owner or -backup, and only those"
 
+# The roles of an app named pg would start with pg_, which Postgres reserves.
+for app in pg pg-data postgres; do
+  refused "is a name that Postgres reserves" "$app"
+done
+pass "refuses a name whose roles Postgres reserves"
+
 refused "must name the same server" shop BACKUP_DATABASE_URL="$(url shop_backup "$BACKUP_PW" other-db:5432 shop)"
 refused "must name the same server" shop DATABASE_URL="$(url shop_app "$APP_PW" platform-db:5433 shop)"
 accepted shop DATABASE_URL="$(url shop_app "$APP_PW" platform-db shop)"

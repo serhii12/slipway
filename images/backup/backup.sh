@@ -46,9 +46,10 @@ dump_with_receipt() {
 # Every app on a server has the same crontab and the same Postgres, so the
 # dumps would all start at once. The delay comes from the app name, so an app
 # starts at the same time each night and its dumps stay 24 hours apart.
-# A typo in the setting must not cost a backup.
-if ! [[ "$BACKUP_JITTER_SECONDS" =~ ^[0-9]{1,5}$ ]]; then
-  echo "Warning: BACKUP_JITTER_SECONDS is not a number of seconds. Using 1800." >&2
+# A typo in the setting must not cost a backup. Two hours at most: a longer
+# delay could run into the next night or past the age limit of the drill.
+if ! [[ "$BACKUP_JITTER_SECONDS" =~ ^[0-9]{1,4}$ ]] || (( 10#$BACKUP_JITTER_SECONDS > 7200 )); then
+  echo "Warning: BACKUP_JITTER_SECONDS is not a number of seconds from 0 to 7200. Using 1800." >&2
   BACKUP_JITTER_SECONDS=1800
 fi
 if (( 10#$BACKUP_JITTER_SECONDS > 0 )); then
