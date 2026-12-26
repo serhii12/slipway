@@ -10,11 +10,53 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 - `scripts/app-database.sh` sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app`. They apply at the next run of the script, to new connections. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. Pass the same flags on every run, in a password rotation too. A run without them sets the defaults again. `0` turns one off.
 - The nightly backup of each app starts up to 30 minutes after 03:00 UTC. The delay comes from the app name. Run a backup by hand with `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`.
 - `scripts/pin-slipway.sh` refuses a full SHA that is not a commit on the default branch of the Slipway repo. `--allow-unmerged` skips the check.
+- Owners of an infra repo: follow [Move an infra repo to this version](#move-an-infra-repo-to-this-version) before you merge the new pin.
+- Servers are locked now. A replacement needs an unlock first, and a delete, a resize or an unlock needs a manual infra run that names the server. A normal apply refuses all four. See [docs/host-replacement.md](docs/host-replacement.md).
+- The infra workflow runs `tofu init -lockfile=readonly`. It fails when `.terraform.lock.hcl` is missing from the infra repo or names another provider version.
+- The infra code needs OpenTofu 1.12 or newer. The workflow default is new enough. Check your `tofu_version` input, if you set one, and your laptop.
+- OpenTofu refuses inputs that it took before: two apps with one name or one repo ID, an app on the self-hosted Infisical server, an app named `infra` or `infra-plan` with the default tags, a tag without `tag:`, two equal tags, an operator key that is not one line of an OpenSSH public key, a server image other than Ubuntu 24.04, and `github_repositories` without `github_owner`.
+- Servers no longer reach a self-hosted Infisical. If something on a server reads from it, move that read to CI.
+- Removing an app from `apps` no longer fails. It deletes the app's DNS record and its Tailscale identity, and it forgets the backup bucket. To cut off only the CI, set `"ci_enabled": false`. See [docs/retire-an-app.md](docs/retire-an-app.md).
 - `scripts/pin-slipway.sh` and `scripts/check-pins.sh` need bash 4 or newer, and say so. On macOS, run `brew install bash`.
 - The pre-deploy hook template caps the migration container at 512 MB and gives it a writable `/tmp`. Copy the new hook to get both. Raise `migrate_memory` if a migration exits with 137. The `/tmp` is `noexec`.
 
+### Move an infra repo to this version
+
+Do all of this in one pull request. `scripts/pin-slipway.sh` moves the pins, but it does not update the files that you copied. With the new modules and an old `main.tf`, your servers get locked and you have no setting to unlock them.
+
+1. Finish or revert every open infra change first. The last apply on `main` must be green.
+2. Copy `main.tf`, `variables.tf` and `outputs.tf` from `infra/envs/prod/` again. Keep your own edits. Set each module `source` to the git form, as in the README, platform step 19.
+3. Copy `templates/infra-repo/.github/workflows/infra.yml` again. It has the four server inputs, and it also runs when only the workflow file changes.
+4. Run `scripts/pin-slipway.sh --write <tag or SHA> <infra repo>`.
+5. Commit `.terraform.lock.hcl` next to `main.tf`. If you have none, copy it from `infra/envs/prod/`. If your provider versions differ, run `tofu init -backend=false`, then `tofu providers lock -platform=linux_amd64`, in that folder.
+6. Open the pull request and read the plan. For a setup that has no other open change, expect only this:
+   - each server is updated in place: `delete_protection` and `rebuild_protection` turn on
+   - the output `backup_buckets` gets its values
+   - with a self-hosted Infisical, the tailnet policy loses the server access
+
+   `destroy = false` alone plans no change. If the plan replaces or deletes a server or a bucket, stop.
+7. Merge it. The normal apply does it, with no input.
+8. Optional: add `HC_DRIFT_URL` to the Infisical project `slipway-infra-plan`.
+
+Existing servers keep their old cloud-init. To give one the new log driver and Tailscale updates, replace it, or do this by hand:
+
+1. Run `ssh root@<server> tailscale set --auto-update`.
+2. Put this in `/etc/docker/daemon.json` on the server:
+
+   ```json
+   {"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}}
+   ```
+
+3. In a quiet hour, run `ssh root@<server> systemctl restart docker`. It stops every container on the server for a moment.
+4. A container keeps the log driver that it was made with. Reboot each accessory with `kamal accessory reboot`, and deploy each app again. A reboot of `platform-db` stops the database of every app on the server.
+
 ### Fixed
 
+- The infra output `backup_buckets` was always empty. It names each app's bucket now.
+- New servers wrote container logs with Docker's `local` driver, so the shared collector found no log files. They use `json-file` with size limits now.
+- A new operator SSH key would have replaced every server. OpenTofu ignores it on existing servers now. See [docs/secret-rotation.md](docs/secret-rotation.md#the-operator-ssh-key).
+- `required_checks` in `github_repositories` may be empty.
+- The infra template did not run when only its workflow file changed, so a new Slipway pin had no plan.
 - `scripts/app-database.sh` did not check that the three URLs name one server. It checks now. A URL without a port counts as port 5432.
 - `scripts/app-database.sh` could take the login away from a role of another app. It stops before any change when a role name exists with another purpose. If an interrupted run of the old script left a role that cannot log in, drop that role and run again.
 - `scripts/app-database.sh` accepted a query parameter that replaces the host, port, user or database of a URL, such as `&host=`. It refuses those now. Other parameters, such as `connection_limit`, still pass.
@@ -26,6 +68,13 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 
 ### Added
 
+- `scripts/plan-guard.sh` checks every infra plan before the apply. `tests/plan-guard.sh` tests it. On a pull request, it only warns about a change that one named manual run can apply.
+- The infra workflow takes `unlock_server`, `resize_server` and `destroy_server` next to `replace_server`.
+- The infra workflow removes the provider credentials from the job env after the OpenTofu steps.
+- `HC_DRIFT_URL`, an optional ping of the nightly drift job.
+- `delete_protection` per server and `ci_enabled` per app.
+- `infra_ci` and `infra_plan_ci` in `tailscale_tags`, for a self-hosted Infisical.
+- [docs/retire-an-app.md](docs/retire-an-app.md) cuts off an app's CI, or retires the app and keeps its backups.
 - CI runs zizmor on the workflows.
 - `tests/app-database.sh` tests the name, URL and flag checks of `scripts/app-database.sh` without Docker.
 - The service template explains when `max(MIGRATIONS_COLUMN)` gives a wrong answer.

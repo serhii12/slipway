@@ -22,6 +22,11 @@ variable "image" {
   description = "Server image."
   type        = string
   default     = "ubuntu-24.04"
+
+  validation {
+    condition     = var.image == "ubuntu-24.04"
+    error_message = "Use ubuntu-24.04. cloud-init.yaml installs Docker and Tailscale from the repositories for Ubuntu 24.04 (noble), so another image needs a change there first."
+  }
 }
 
 variable "ssh_key_ids" {
@@ -32,6 +37,13 @@ variable "ssh_key_ids" {
 variable "operator_public_key" {
   description = "Public SSH key of the operator, for OpenSSH when Tailscale SSH is off. Nothing else has a key on the server."
   type        = string
+
+  # cloud-init is YAML, so a second line in the key would become configuration
+  # on the new server.
+  validation {
+    condition     = can(regex("^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\\.com|sk-ecdsa-sha2-nistp256@openssh\\.com) [A-Za-z0-9+/]+={0,2}( [^\\r\\n]*)?$", var.operator_public_key))
+    error_message = "Use one line of an OpenSSH public key file, with no newline: a key type such as ssh-ed25519, the key, and an optional comment."
+  }
 }
 
 variable "server_tags" {
@@ -59,6 +71,12 @@ variable "cloudflare_ips" {
 
 variable "allow_tailscale_direct" {
   description = "Open UDP 41641 so Tailscale can build direct paths."
+  type        = bool
+  default     = true
+}
+
+variable "delete_protection" {
+  description = "Hetzner refuses to delete or rebuild the server. Before you replace or remove the server, set it to false. A manual run of the infra workflow with unlock_server applies it."
   type        = bool
   default     = true
 }

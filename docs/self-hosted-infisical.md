@@ -20,9 +20,10 @@ Some features are off without a license [4]. Slipway uses none of them. They inc
 
 ## How it fits the platform
 
-- Infisical runs on a server of its own, for example `secrets-1`. No app runs there. An app's CI is in the `docker` group on the app's server, which is root on that server [8]. On the Infisical server, that CI could read the secrets of every app. The tailnet module refuses an app on the Infisical server.
+- Infisical runs on a server of its own, for example `secrets-1`. No app runs there. An app's CI is in the `docker` group on the app's server, which is root on that server [8]. On the Infisical server, that CI could read the secrets of every app. OpenTofu refuses an app on the Infisical server, even one with `ci_enabled: false`.
 - Infisical listens on `127.0.0.1:8080` only. `tailscale serve` gives it HTTPS on the tailnet at `https://<server>.<tailnet>.ts.net` [9]. Nothing on the internet can reach it. The Hetzner firewall still opens 80 and 443 to Cloudflare, but nothing listens on the public address.
-- The tailnet policy opens port 443 of the Infisical server, and no other port. It opens it to each app's CI tag, the infra runners `tag:ci-infra` and `tag:ci-infra-plan`, all servers and admins.
+- The tailnet policy opens port 443 of the Infisical server, and no other port. It opens it to each app's CI tag, the infra runners `tag:ci-infra` and `tag:ci-infra-plan`, and admins. Servers cannot reach it. They get their secrets from CI at deploy time, so a stolen server cannot read Infisical.
+- The two infra runner tags are the fields `infra_ci` and `infra_plan_ci` of `tailscale_tags` in `terraform.tfvars`. The defaults fit. If you change one, pass the same tag to the infra workflow, in `apply_tailnet_tag` or `plan_tailnet_tag`. With the default tags, no app may have the name `infra` or `infra-plan`.
 - Every workflow that reads secrets joins the tailnet first. The deploy, rollback and drill workflows did that already. The infra workflow joins only when the Infisical URL is not Infisical Cloud.
 - Infisical keeps its data in its own Postgres and its job queue in Redis [10]. Both run as Kamal accessories on the same server, from `templates/infisical/`.
 
@@ -34,7 +35,7 @@ Some features are off without a license [4]. Slipway uses none of them. They inc
 
 ## Set it up
 
-1. In the infra repo, add the server to `servers` and set `infisical_server = "<server>"` in `terraform.tfvars`. Merge. The infra workflow creates the server, the tailnet grants and the R2 bucket `<prefix>-infisical` with its lock.
+1. In the infra repo, add the server to `servers` and set `infisical_server = "<server>"` in `terraform.tfvars`. No app may name that server, and no app may have the name `infisical`. Merge. The infra workflow creates the server, the tailnet grants and the R2 bucket `<prefix>-infisical` with its lock.
 2. In the Tailscale admin console, turn on HTTPS certificates.
 3. Make these values and keep them in your password manager:
 
@@ -78,7 +79,7 @@ Some features are off without a license [4]. Slipway uses none of them. They inc
 10. Open `https://<server>.<tailnet>.ts.net`. Create the admin account. In the server admin console, turn off sign-ups for everyone else.
 11. Re-create the projects and the machine identities as in the README. The identities use OIDC auth with the same subjects and claims as on Infisical Cloud. Copy each secret value from the cloud projects.
 12. Point the workflows at the new instance. In each service repo and in the infra repo, set the GitHub variable `INFISICAL_API_URL` to `https://<server>.<tailnet>.ts.net`. Each reusable workflow passes it to the `domain` input of the Infisical action [12]. A caller can also set the input `infisical_url`, which wins over the variable. Without either, the workflows use `https://app.infisical.com`.
-13. In Tailscale, give the federated identity `infra-plan` the scope `auth_keys` next to `all:read`, and the tag `tag:ci-infra-plan`. Without them, plan and drift cannot join the tailnet, so they cannot reach Infisical. The identity `infra-apply` mints `tag:ci-infra` already, because `tag:slipway-infra` owns that tag.
+13. In Tailscale, give the federated identity `infra-plan` the scope `auth_keys` next to `all:read`, and the tag `tag:ci-infra-plan`, or your own `infra_plan_ci` tag. Without them, plan and drift cannot join the tailnet, so they cannot reach Infisical. The identity `infra-apply` mints `tag:ci-infra` already, because `tag:slipway-infra` owns that tag.
 14. Run each app's deploy workflow and the infra workflow once. Each must read its secrets from the new instance.
 15. Run the restore drill of the Infisical backup, as in [Restore Infisical](#restore-infisical). Then delete the cloud projects and identities.
 
@@ -92,6 +93,7 @@ Infisical encrypts secret values with `ENCRYPTION_KEY` before they reach Postgre
 - the age private key of the Infisical backups
 - the R2 token of the bucket `<prefix>-infisical`
 - `POSTGRES_PASSWORD` and the backup role password
+- `TF_VAR_state_passphrase` of the infra repo. Without it, nobody can read the OpenTofu state while Infisical is down.
 
 Redis holds the job queue, locks and cache [10]. Slipway uses no secret syncs, rotations or webhooks, so an empty Redis after a restore loses no job that Slipway needs. Hetzner's whole-disk backup covers the Redis data folder too.
 

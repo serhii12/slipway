@@ -16,22 +16,37 @@ variable "name_prefix" {
 }
 
 variable "servers" {
-  description = "Server name to type and location. The name is also the tailnet host name in each app's config/deploy.yml."
+  description = "Server name to type and location. The name is also the tailnet host name in each app's config/deploy.yml. Before you replace or remove a server, set delete_protection to false. A manual run of the infra workflow with unlock_server applies it."
   type = map(object({
-    server_type = string
-    location    = string
+    server_type       = string
+    location          = string
+    delete_protection = optional(bool, true)
   }))
 }
 
 variable "apps" {
-  description = "One entry per app: its Kamal service name, public host name, server, and the repo that deploys it as OWNER@OWNER_ID/REPO@REPO_ID."
+  description = "One entry per app: its Kamal service name, public host name, server, and the repo that deploys it as OWNER@OWNER_ID/REPO@REPO_ID. Set ci_enabled to false to cut off the app's CI and keep its DNS record and backup bucket. Remove the entry to retire the app: its DNS record is deleted, and its bucket and dumps stay at Cloudflare, outside OpenTofu."
   type = list(object({
-    name     = string
-    hostname = string
-    server   = string
-    repo     = string
+    name       = string
+    hostname   = string
+    server     = string
+    repo       = string
+    ci_enabled = optional(bool, true)
   }))
   default = []
+
+  # App shop owns the Postgres roles shop_app, shop_owner and shop_backup.
+  validation {
+    condition     = alltrue([for app in var.apps : !can(regex("-(app|owner|backup)$", app.name))])
+    error_message = "An app name must not end in -app, -owner or -backup. Its names would collide with the Postgres roles of another app."
+  }
+
+  # The tailnet module sees only apps with CI on, so it cannot catch a second
+  # app that shares a name, and so a backup bucket, with a cut-off one.
+  validation {
+    condition     = length(toset([for app in var.apps : app.name])) == length(var.apps)
+    error_message = "Two apps have the same name. They would share one backup bucket."
+  }
 }
 
 variable "infisical_server" {
@@ -44,21 +59,34 @@ variable "infisical_server" {
     condition     = var.infisical_server == "" || alltrue([for app in var.apps : app.name != "infisical"])
     error_message = "An app named infisical would share the bucket of the self-hosted Infisical."
   }
+
+  # The tailnet module checks this too, but only for apps with CI on.
+  validation {
+    condition     = var.infisical_server == "" || alltrue([for app in var.apps : app.server != var.infisical_server])
+    error_message = "No app may run on the server of the self-hosted Infisical."
+  }
 }
 
 variable "operator_public_key" {
   description = "Public SSH key of the operator."
   type        = string
+
+  validation {
+    condition     = can(regex("^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\\.com|sk-ecdsa-sha2-nistp256@openssh\\.com) [A-Za-z0-9+/]+={0,2}( [^\\r\\n]*)?$", var.operator_public_key))
+    error_message = "Use one line of an OpenSSH public key file, with no newline: a key type such as ssh-ed25519, the key, and an optional comment."
+  }
 }
 
 variable "tailscale_tags" {
-  description = "Tailscale tags: the infra identity, servers, coding agents, dev boxes, and the prefix of each app's CI tag."
+  description = "Tailscale tags: the infra identity, servers, coding agents, dev boxes, the infra apply and plan runners, and the prefix of each app's CI tag."
   type = object({
-    infra     = string
-    server    = string
-    ci_prefix = string
-    agent     = string
-    dev       = string
+    infra         = string
+    server        = string
+    ci_prefix     = string
+    agent         = string
+    dev           = string
+    infra_ci      = optional(string, "tag:ci-infra")
+    infra_plan_ci = optional(string, "tag:ci-infra-plan")
   })
   default = {
     infra     = "tag:slipway-infra"
@@ -140,6 +168,11 @@ variable "github_owner" {
   description = "GitHub user or organization that owns the service repos."
   type        = string
   default     = null
+
+  validation {
+    condition     = length(var.github_repositories) == 0 || (var.github_owner != null && var.github_owner != "")
+    error_message = "Set github_owner when github_repositories is not empty."
+  }
 }
 
 variable "github_repositories" {

@@ -24,7 +24,9 @@ Stop and ask the owner before a deploy, a rollback, a restore, a reboot, a payme
 - Put no secret value in the repo. Example files use `<...>` placeholders.
 - Hardcode no account. Owners, names, tags and IDs come from inputs, variables or example files.
 - Comments say why, never what.
-- Rename or remove an OpenTofu resource with a `moved` or `removed` block and a comment with the reason. Use `removed` with `lifecycle { destroy = false }` to forget a resource without destroying it.
+- Rename an OpenTofu resource with a `moved` block and a comment with the reason.
+- Never delete a backup bucket, its lock or its lifecycle rule through OpenTofu. They carry `lifecycle { destroy = false }`, so removing an app from `apps` forgets them and leaves the dumps in place. `scripts/plan-guard.sh` refuses to forget any other type. To forget one, change the guard in the same pull request and say why.
+- A server is unlocked, resized, replaced or deleted only in a manual run of the infra workflow that names it: `unlock_server`, `resize_server`, `replace_server` or `destroy_server`. One input per run. Never widen what an input allows.
 - Docs use short sentences, active voice and numbered steps.
 
 ## Checks to run before a pull request
@@ -33,12 +35,14 @@ Stop and ask the owner before a deploy, a rollback, a restore, a reboot, a payme
 actionlint -ignore 'unexpected key "queue" for "concurrency" section' \
   .github/workflows/*.yml templates/*/.github/workflows/*.yml
 zizmor --offline .github/workflows/
-shellcheck scripts/*.sh tests/*.sh images/backup/*.sh \
+shellcheck scripts/*.sh tests/*.sh images/backup/*.sh infra/modules/*/tests/*.sh \
   templates/platform/postgres/*.sh templates/service/.kamal/hooks/pre-deploy
 hadolint images/backup/Dockerfile
 scripts/check-pins.sh
 tofu fmt -check -recursive infra
 for d in infra/envs/* infra/modules/*; do (cd "$d" && tofu init -backend=false >/dev/null && tofu validate && { [ ! -d tests ] || tofu test; }); done
+infra/modules/r2-backups/tests/retire.sh
+tests/plan-guard.sh
 tests/pin-slipway.sh
 tests/rollback-guard.sh
 tests/app-database.sh

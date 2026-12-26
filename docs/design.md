@@ -48,7 +48,11 @@ cloud-init builds the box on first boot.
 - The SSH drop-in is named `00-slipway.conf`. sshd keeps the first value it reads for each keyword [6]. So a drop-in that sorts later, from the image or a package, cannot turn password login back on. cloud-init also sets `ssh_pwauth: false`, which turns off SSH password authentication [7].
 - The `deploy` user has no sudo. The `docker` group grants root-level privileges [60], and Kamal needs nothing else. A person who needs root logs in as `root` over Tailscale SSH in `check` mode. That mode asks the person to sign in again every 12 hours [54]. CI never gets that rule.
 - Ubuntu installs security updates by default, but `Automatic-Reboot` defaults to false [8]. Kernel fixes load only after a reboot, so Slipway reboots at 04:00 when an update needs it.
-- Docker and Tailscale come from their signed apt repositories.
+- Docker and Tailscale come from their signed apt repositories. Ubuntu's automatic updates cover neither. Tailscale updates itself, because cloud-init runs `tailscale set --auto-update` [80]. Docker stays out on purpose, because a Docker upgrade restarts every container.
+- Docker writes logs with the `json-file` driver. The shared collector reads `*-json.log` files, and only that driver writes them. The driver has no size limit by default [78], so Slipway keeps 3 files of 10 MB per container.
+- The image is Ubuntu 24.04 and nothing else, because cloud-init names the apt repositories of that release.
+
+cloud-init runs once. The provider replaces a server when its `user_data` or its `ssh_keys` change [75]. That would delete every database on the disk. So OpenTofu ignores both on an existing server. A change to cloud-init or a new operator key reaches new servers only. On an existing server, a person makes the change by hand.
 
 The auth key sits in `user_data`, in server metadata and in OpenTofu state. That is why it is single-use and short-lived, and why OpenTofu state encryption is on [9].
 
@@ -124,7 +128,7 @@ A workflow on `main` that can use the app's identity can still mint a reusable o
 
 Kamal and its gems come from `kamal/Gemfile.lock`, which records a SHA-256 checksum for each gem [64]. The workflow installs them with the `frozen` setting, so Bundler installs the lockfile exactly or fails [64]. Bundler 4 rejects the old `--frozen` flag and points to this setting. The install runs before any secret exists.
 
-The Infisical action can export to the job env only. Its file mode writes `KEY='value'` lines without escaping and does not mask the values in the log. So the workflow records the job env names before the secrets arrive. Right after Kamal, a step blanks every name that the action added. No later step or post step sees the secrets.
+The Infisical action can export to the job env only. Its file mode writes `KEY='value'` lines without escaping and does not mask the values in the log. So the workflow records the job env names before the secrets arrive. Right after Kamal, a step blanks every name that the action added. No later step or post step sees the secrets. The infra workflow does the same after the plan, the drift check or the apply.
 
 A reusable workflow can check out its own source with `job.workflow_repository` and `job.workflow_sha` [47]. Slipway checks out only `kamal/` and `scripts/` of the exact commit that runs. It does so after the build, so the app's build context never holds them.
 
@@ -135,6 +139,45 @@ A pull request job gets a subject that ends in `:pull_request` [50]. `tofu plan`
 - Plan and drift use the plan identities. They hold read-only provider tokens and an Object Read only token for the state bucket. They run with `-lock=false`, because they cannot write the lock file.
 - The plan identities trust any ref of the infra repo, after the repo ID. They can read state, and the state passphrase decrypts it. State holds the server auth keys, which are single-use and dead after one hour, and the origin pull key when it is set.
 - Apply runs only on `main`, after a push or a manual run. It runs in the GitHub environment `infra-apply`. The environment admits `main` only, and it can require a reviewer [63]. Its job has the subject `...:environment:infra-apply` [50], which is the only subject that the apply identities trust.
+
+## A destructive plan needs a named run
+
+A server holds the databases of every app on it. One wrong line in `servers`, or a stale branch, could delete that disk in a normal apply. Three things stand in the way.
+
+### The plan guard
+
+`scripts/plan-guard.sh` runs between the plan and the apply, and the apply uses the same plan file. The guard reads the plan as JSON and knows a short list of allowed actions. It refuses every other one, an action that it does not know too.
+
+| Resource | Allowed in every apply | Allowed in a named run only | Never allowed |
+|---|---|---|---|
+| server | create, update | unlock, resize or turn backups off, replace, delete | forget, unlock and resize in one step |
+| backup bucket, its lock, its lifecycle rule | create, update, forget | | delete, replace, weaken the lock |
+| volume | create, update | | delete, replace, forget |
+| everything else | create, update, delete, replace | | forget |
+
+A named run is a manual run on `main` with one of `unlock_server`, `resize_server`, `replace_server` or `destroy_server`. A run names one server for one step. So a typo or a stale branch cannot turn an unlock into a delete. A replacement must also make a new tailnet key, because the new server cannot join with the old one.
+
+The plan JSON holds sensitive values in plain text. It goes to the guard through a pipe, never to a file or the log. The guard prints addresses, actions and attribute names only. The workflow takes the guard from the Slipway commit that runs [47], so the guard always matches the workflow. A pull request that moves the pin of the workflow moves the guard too. Review it as such.
+
+### A pull request plan only warns
+
+A pull request cannot name a server, and a manual apply needs the change on `main` first. A strict guard would block that merge for ever. So on a pull request, the guard passes a change that one named run can apply. It shows a warning and writes the input into the job summary. It still fails a change that no single run can apply.
+
+This has a cost. After the merge, the apply of that push fails on purpose, and `main` is ahead of the live state until the manual run. Every plan covers the whole environment, so every other infra apply fails until then, and the nightly drift check fails too. So change one server at a time. A reviewer must read the warning, because a green check does not mean that the change is harmless.
+
+### Delete protection
+
+Each server has Hetzner's delete and rebuild protection on by default. It also guards against a delete outside OpenTofu, until someone turns it off there. The provider sends a delete as it is [75], and the Hetzner API has the error `protected` for a protected resource [76]. The guard does not check the protection. If you skip the unlock, the apply can stop halfway.
+
+A resize needs no unlock. The provider cuts the power, changes the type and lets the disk grow [75]. Hetzner cannot shrink a disk again [76].
+
+### Backups are forgotten, never deleted
+
+The bucket, its lock and its lifecycle rule carry `lifecycle { destroy = false }`, new in OpenTofu 1.12. When an app leaves `apps`, OpenTofu forgets all three [77]. The dumps stay in Cloudflare, the lock still holds and the lifecycle rule still expires them. `prevent_destroy` cannot do this. It makes every plan without the app fail.
+
+A `tofu destroy` of the whole environment forgets them too. It then ends with an error, unless you pass `-suppress-forget-errors`.
+
+An app with `ci_enabled: false` stays in `apps`. It loses its Tailscale identity and its access in the tailnet policy. It keeps its DNS record and its managed bucket.
 
 ## Concurrency never drops a deploy
 
@@ -309,6 +352,8 @@ The skills in `skills/` read and report. Each lists its tools in `allowed-tools`
 
 Dependabot moves one copy of each pin, after a 7-day cooldown. Its Docker update ignores new Postgres majors, because pg_dump must match the database major. `scripts/check-pins.sh` fails CI when another copy of the Postgres digest, the Syft version or the OpenTofu version differs. It also fails when an action has no full SHA pin with a version comment. Two files that pin one action to different SHAs also fail it.
 
+The infra workflow runs `tofu init -lockfile=readonly` [79]. The infra repo commits `.terraform.lock.hcl`, and init fails when the file is missing or names another provider version. So a new provider reaches the write credentials only after a merge. A pull request can change the file too, but its plan holds read-only credentials.
+
 Dependabot does not read Kamal files. The collector, Infisical and Redis images in `templates/platform/` and `templates/infisical/` move by hand, with the same 7-day rule. Their Postgres digest must still match the backup image, and `scripts/check-pins.sh` checks that.
 
 The backup image ships the license text of age, rclone and supercronic in `/usr/share/doc/`.
@@ -389,3 +434,9 @@ The backup image ships the license text of age, rclone and supercronic in `/usr/
 72. Hetzner, cloud price data and Regular Performance cloud servers. https://www.hetzner.com/_resources/app/data/bench/cloud_data.json and https://www.hetzner.com/cloud/regular-performance/ and https://docs.hetzner.com/cloud/billing/faq/
 73. Cloudflare Docs, R2 pricing. https://developers.cloudflare.com/r2/pricing/
 74. basecamp/kamal v2.13.0, `kamal deploy` pulls the image, then runs the pre-deploy hook, then boots the app. https://github.com/basecamp/kamal/blob/v2.13.0/lib/kamal/cli/main.rb
+75. hetznercloud/hcloud provider v1.72.0, hcloud_server (`ssh_keys`, `keep_disk`, delete and change of type). https://github.com/hetznercloud/terraform-provider-hcloud/blob/v1.72.0/internal/server/resource.go and https://github.com/hetznercloud/terraform-provider-hcloud/blob/v1.72.0/docs/resources/server.md
+76. Hetzner Cloud API, change the type of a server, and error codes. https://docs.hetzner.cloud/
+77. OpenTofu Docs, Resource behavior (`destroy`, `prevent_destroy`). https://opentofu.org/docs/language/resources/behavior/
+78. Docker Docs, JSON File logging driver. https://docs.docker.com/engine/logging/drivers/json-file/
+79. OpenTofu Docs, tofu init (`-lockfile`). https://opentofu.org/docs/cli/commands/init/
+80. Tailscale Docs, Update Tailscale. https://tailscale.com/kb/1067/update

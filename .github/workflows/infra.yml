@@ -48,10 +48,33 @@ on:
         description: Tag of the apply runner on the tailnet, for a self-hosted Infisical.
         type: string
         default: tag:ci-infra
+      unlock_server:
+        description: >-
+          Name of a server whose delete and rebuild protection this run turns
+          off, after delete_protection = false in servers. It allows nothing
+          else. Run it before replace_server or destroy_server. Only for a
+          manual plan or apply. Set at most one of the four.
+        type: string
+        default: ""
+      resize_server:
+        description: >-
+          Name of a server that this run changes in place, after a new
+          server_type in servers. Hetzner powers it off for that. It also lets
+          the run turn its backups off, which deletes the existing ones. It
+          allows nothing else and needs no unlock. Only for a manual plan or
+          apply.
+        type: string
+        default: ""
       replace_server:
         description: >-
-          Name of a server to replace, with its tailnet key. Only for a manual
-          plan or apply. docs/host-replacement.md has the procedure.
+          Name of an unlocked server to replace, with its tailnet key. Only for
+          a manual plan or apply. docs/host-replacement.md has the procedure.
+        type: string
+        default: ""
+      destroy_server:
+        description: >-
+          Name of an unlocked server to delete for good, after its removal from
+          servers. Only for a manual plan or apply.
         type: string
         default: ""
 
@@ -76,19 +99,35 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           EVENT: ${{ github.event_name }}
+          UNLOCK: ${{ inputs.unlock_server }}
+          RESIZE: ${{ inputs.resize_server }}
           REPLACE: ${{ inputs.replace_server }}
+          DESTROY: ${{ inputs.destroy_server }}
         run: |
-          if [ -n "$REPLACE" ]; then
-            if ! [[ "$REPLACE" =~ ^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$ ]]; then
-              echo "::error::replace_server must be a server name from servers in terraform.tfvars."
-              exit 1
-            fi
-            # A replacement deletes a disk. Only a person may ask for one.
-            if [ "$EVENT" != workflow_dispatch ] || [ "$MODE" = drift ]; then
-              echo "::error::replace_server works only in a manual plan or apply."
-              exit 1
-            fi
+          names=0
+          for name in "$UNLOCK" "$RESIZE" "$REPLACE" "$DESTROY"; do
+            [ -z "$name" ] || names=$((names + 1))
+          done
+          if [ "$names" -gt 1 ]; then
+            echo "::error::Set only one of unlock_server, resize_server, replace_server and destroy_server."
+            exit 1
           fi
+          check_server() { # check_server INPUT NAME
+            [ -n "$2" ] || return 0
+            if ! [[ "$2" =~ ^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$ ]]; then
+              echo "::error::$1 must be a server name as in servers in terraform.tfvars."
+              exit 1
+            fi
+            # Each input stops a server, deletes a disk or clears the way for that. Only a person may ask for that.
+            if [ "$EVENT" != workflow_dispatch ] || [ "$MODE" = drift ]; then
+              echo "::error::$1 works only in a manual plan or apply."
+              exit 1
+            fi
+          }
+          check_server unlock_server "$UNLOCK"
+          check_server resize_server "$RESIZE"
+          check_server replace_server "$REPLACE"
+          check_server destroy_server "$DESTROY"
           case "$MODE" in
             plan|drift) ;;
             apply)
@@ -128,6 +167,30 @@ jobs:
           tofu_version: ${{ inputs.tofu_version }}
           tofu_wrapper: false
 
+      # actionlint does not know these job context fields yet, so they come
+      # through toJSON(job). They name the Slipway commit that runs this job.
+      - name: Read which Slipway commit runs this workflow
+        id: slipway
+        env:
+          JOB_CONTEXT: ${{ toJSON(job) }}
+        run: |
+          repo="$(jq -r '.workflow_repository // empty' <<<"$JOB_CONTEXT")"
+          sha="$(jq -r '.workflow_sha // empty' <<<"$JOB_CONTEXT")"
+          if ! [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The job context has no workflow_repository or workflow_sha."
+            exit 1
+          fi
+          { echo "repo=$repo"; echo "sha=$sha"; } >>"$GITHUB_OUTPUT"
+
+      - name: Check out the plan guard of this Slipway commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.slipway.outputs.repo }}
+          ref: ${{ steps.slipway.outputs.sha }}
+          path: .slipway
+          sparse-checkout: scripts
+          persist-credentials: false
+
       # A self-hosted Infisical listens on the tailnet only.
       - name: Join the tailnet to reach a self-hosted Infisical
         if: env.INFISICAL_URL != 'https://app.infisical.com'
@@ -137,6 +200,11 @@ jobs:
           audience: ${{ vars.TS_INFRA_PLAN_AUDIENCE }}
           tags: ${{ inputs.plan_tailnet_tag }}
 
+      - name: Record the job env before the secrets arrive
+        run: compgen -e | sort >"$RUNNER_TEMP/env-before"
+
+      # The action can only export to the job env. A later step blanks every
+      # name it added, so no step or post step after that sees them.
       - name: Fetch read-only provider credentials with GitHub OIDC
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
         with:
@@ -147,21 +215,46 @@ jobs:
           env-slug: ${{ inputs.environment }}
           secret-path: ${{ inputs.secret_path }}
 
+      # Without readonly, init accepts a provider that the committed lock file
+      # does not name, and that provider then gets these credentials.
       - name: Init
-        run: tofu init -input=false -backend-config=backend.hcl
+        run: tofu init -input=false -lockfile=readonly -backend-config=backend.hcl
 
       # The state token is read-only, so the lock file cannot be written.
       - name: Plan
         env:
           GITHUB_TOKEN: ${{ env.GITHUB_READ_TOKEN }}
+          UNLOCK: ${{ inputs.unlock_server }}
+          RESIZE: ${{ inputs.resize_server }}
           REPLACE: ${{ inputs.replace_server }}
+          DESTROY: ${{ inputs.destroy_server }}
         run: |
           args=()
           if [ -n "$REPLACE" ]; then
             args+=("-replace=module.server[\"$REPLACE\"].tailscale_tailnet_key.this")
             args+=("-replace=module.server[\"$REPLACE\"].hcloud_server.this")
           fi
-          tofu plan -input=false -lock=false "${args[@]}"
+          tofu plan -input=false -lock=false "${args[@]}" -out=tfplan
+          # The guard of the apply job runs here too, so a refusal shows up
+          # before the merge. A pull request cannot name a server, and a manual
+          # apply needs the change on main. A strict guard would so block the
+          # merge for ever. With --advisory, a change that one manual run can
+          # apply gives a warning and a note in the job summary. Everything else
+          # still fails. A manual plan is as strict as the apply that follows it.
+          guard=("$GITHUB_WORKSPACE/.slipway/scripts/plan-guard.sh")
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then guard+=(--advisory); fi
+          # The plan JSON holds sensitive values in plain text. It goes to the
+          # guard through a pipe only, never to the log or a file.
+          tofu show -json tfplan \
+            | UNLOCK_SERVER="$UNLOCK" RESIZE_SERVER="$RESIZE" REPLACE_SERVER="$REPLACE" DESTROY_SERVER="$DESTROY" "${guard[@]}"
+
+      - name: Remove the secrets from the job env
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/env-before" ] || exit 0
+          comm -13 "$RUNNER_TEMP/env-before" <(compgen -e | sort) | while read -r name; do
+            echo "$name=" >>"$GITHUB_ENV"
+          done
 
   drift:
     needs: check
@@ -201,6 +294,11 @@ jobs:
           audience: ${{ vars.TS_INFRA_PLAN_AUDIENCE }}
           tags: ${{ inputs.plan_tailnet_tag }}
 
+      - name: Record the job env before the secrets arrive
+        run: compgen -e | sort >"$RUNNER_TEMP/env-before"
+
+      # The action can only export to the job env. A later step blanks every
+      # name it added, so no step or post step after that sees them.
       - name: Fetch read-only provider credentials with GitHub OIDC
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
         with:
@@ -211,14 +309,20 @@ jobs:
           env-slug: ${{ inputs.environment }}
           secret-path: ${{ inputs.secret_path }}
 
+      # Without readonly, init accepts a provider that the committed lock file
+      # does not name, and that provider then gets these credentials.
       - name: Init
-        run: tofu init -input=false -backend-config=backend.hcl
+        run: tofu init -input=false -lockfile=readonly -backend-config=backend.hcl
 
       # Exit 2 means the live infrastructure no longer matches main.
+      # HC_DRIFT_URL is an optional secret of the plan project. A run that never
+      # gets here sends no ping, and the missed ping raises the alert.
       - name: Detect drift
         env:
           GITHUB_TOKEN: ${{ env.GITHUB_READ_TOKEN }}
         run: |
+          ping_url="${HC_DRIFT_URL:-}"
+          ping_url="${ping_url%/}"
           set +e
           tofu plan -input=false -lock=false -detailed-exitcode
           rc=$?
@@ -226,7 +330,20 @@ jobs:
           if [ "$rc" -eq 2 ]; then
             echo "::error::Drift: live infrastructure differs from the code on main."
           fi
+          if [ -n "$ping_url" ]; then
+            [ "$rc" -eq 0 ] || ping_url+=/fail
+            curl -fsS -m 10 --retry 3 -o /dev/null "$ping_url" \
+              || echo "::warning::The drift ping failed. The result of this job does not depend on it."
+          fi
           exit "$rc"
+
+      - name: Remove the secrets from the job env
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/env-before" ] || exit 0
+          comm -13 "$RUNNER_TEMP/env-before" <(compgen -e | sort) | while read -r name; do
+            echo "$name=" >>"$GITHUB_ENV"
+          done
 
       # Cloudflare changes its ranges rarely. A stale list would block real visitors.
       - name: Check the Cloudflare IP list
@@ -274,6 +391,30 @@ jobs:
           tofu_version: ${{ inputs.tofu_version }}
           tofu_wrapper: false
 
+      # actionlint does not know these job context fields yet, so they come
+      # through toJSON(job). They name the Slipway commit that runs this job.
+      - name: Read which Slipway commit runs this workflow
+        id: slipway
+        env:
+          JOB_CONTEXT: ${{ toJSON(job) }}
+        run: |
+          repo="$(jq -r '.workflow_repository // empty' <<<"$JOB_CONTEXT")"
+          sha="$(jq -r '.workflow_sha // empty' <<<"$JOB_CONTEXT")"
+          if ! [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The job context has no workflow_repository or workflow_sha."
+            exit 1
+          fi
+          { echo "repo=$repo"; echo "sha=$sha"; } >>"$GITHUB_OUTPUT"
+
+      - name: Check out the plan guard of this Slipway commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.slipway.outputs.repo }}
+          ref: ${{ steps.slipway.outputs.sha }}
+          path: .slipway
+          sparse-checkout: scripts
+          persist-credentials: false
+
       # A self-hosted Infisical listens on the tailnet only.
       - name: Join the tailnet to reach a self-hosted Infisical
         if: env.INFISICAL_URL != 'https://app.infisical.com'
@@ -283,6 +424,11 @@ jobs:
           audience: ${{ vars.TS_INFRA_AUDIENCE }}
           tags: ${{ inputs.apply_tailnet_tag }}
 
+      - name: Record the job env before the secrets arrive
+        run: compgen -e | sort >"$RUNNER_TEMP/env-before"
+
+      # The action can only export to the job env. A later step blanks every
+      # name it added, so no step or post step after that sees them.
       - name: Fetch provider credentials with GitHub OIDC
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
         with:
@@ -293,13 +439,18 @@ jobs:
           env-slug: ${{ inputs.environment }}
           secret-path: ${{ inputs.secret_path }}
 
+      # Without readonly, init accepts a provider that the committed lock file
+      # does not name, and that provider then gets these credentials.
       - name: Init
-        run: tofu init -input=false -backend-config=backend.hcl
+        run: tofu init -input=false -lockfile=readonly -backend-config=backend.hcl
 
       - name: Apply the reviewed code
         env:
           GITHUB_TOKEN: ${{ env.GITHUB_ADMIN_TOKEN }}
+          UNLOCK: ${{ inputs.unlock_server }}
+          RESIZE: ${{ inputs.resize_server }}
           REPLACE: ${{ inputs.replace_server }}
+          DESTROY: ${{ inputs.destroy_server }}
         run: |
           args=()
           if [ -n "$REPLACE" ]; then
@@ -307,4 +458,24 @@ jobs:
             args+=("-replace=module.server[\"$REPLACE\"].hcloud_server.this")
           fi
           tofu plan -input=false -lock-timeout=5m "${args[@]}" -out=tfplan
+          # The guard is always strict here. A merged unlock, resize, replacement or
+          # removal of a server so makes the apply of its push fail, and main
+          # stays ahead of the live state until someone starts the manual run
+          # that the message names. A plan covers the whole environment, so
+          # every later push apply fails too, whatever it changes. That manual
+          # run applies the other merged changes along with its own. Start it
+          # right after the merge.
+          #
+          # The plan JSON holds sensitive values in plain text. It goes to the
+          # guard through a pipe only, never to the log or a file.
+          tofu show -json tfplan \
+            | UNLOCK_SERVER="$UNLOCK" RESIZE_SERVER="$RESIZE" REPLACE_SERVER="$REPLACE" DESTROY_SERVER="$DESTROY" "$GITHUB_WORKSPACE/.slipway/scripts/plan-guard.sh"
           tofu apply -input=false -lock-timeout=5m tfplan
+
+      - name: Remove the secrets from the job env
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/env-before" ] || exit 0
+          comm -13 "$RUNNER_TEMP/env-before" <(compgen -e | sort) | while read -r name; do
+            echo "$name=" >>"$GITHUB_ENV"
+          done

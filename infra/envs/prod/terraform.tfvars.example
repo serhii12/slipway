@@ -4,6 +4,11 @@
 # On 20 Dec 2026 Hetzner listed every CX type, CX33 and CX43 too, as not
 # available. cpx22 (2 vCPU, 4 GB) costs EUR 16.49 a month in hel1 and EUR 19.49
 # in nbg1, before VAT and the EUR 0.50 IPv4. docs/design.md has the sizing.
+#
+# Hetzner refuses to delete a locked server. To unlock one, set
+# delete_protection = false in its entry and merge. Then a manual run of the
+# infra workflow with unlock_server applies it. Leave it out until you replace
+# or remove the server.
 servers = {
   "prod-1" = { server_type = "cpx22", location = "hel1" }
 }
@@ -13,7 +18,7 @@ servers = {
 infisical_server = ""
 
 # Only for OpenSSH when Tailscale SSH is off. CI logs in with Tailscale SSH and has no key.
-operator_public_key = "ssh-ed25519 AAAA... operator"
+operator_public_key = "ssh-ed25519 <public-key> <comment>"
 
 # Only reusable workflows from this repo may join the tailnet as an app's CI.
 # Each app's own repo is in apps.auto.tfvars.json, with its immutable IDs.

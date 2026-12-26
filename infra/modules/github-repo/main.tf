@@ -34,13 +34,17 @@ resource "github_repository_ruleset" "default_branch" {
       required_review_thread_resolution = true
     }
 
-    required_status_checks {
-      strict_required_status_checks_policy = true
+    # The provider refuses this block without at least one check.
+    dynamic "required_status_checks" {
+      for_each = length(each.value.required_checks) > 0 ? [each.value.required_checks] : []
+      content {
+        strict_required_status_checks_policy = true
 
-      dynamic "required_check" {
-        for_each = each.value.required_checks
-        content {
-          context = required_check.value
+        dynamic "required_check" {
+          for_each = required_status_checks.value
+          content {
+            context = required_check.value
+          }
         }
       }
     }

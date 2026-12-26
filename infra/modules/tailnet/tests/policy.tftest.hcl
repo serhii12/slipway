@@ -134,3 +134,107 @@ run "rejects_an_infisical_server_that_does_not_exist" {
   }
   expect_failures = [var.infisical_server]
 }
+
+run "no_server_reaches_the_self_hosted_infisical" {
+  command = plan
+  variables {
+    servers          = ["prod-1", "prod-2", "secrets-1"]
+    infisical_server = "secrets-1"
+  }
+
+  assert {
+    condition     = alltrue([for g in jsondecode(tailscale_acl.this.acl).grants : !anytrue([for s in g.src : startswith(s, "tag:server")])])
+    error_message = "A server tag is the source of a grant."
+  }
+  assert {
+    condition     = contains([for t in jsondecode(tailscale_acl.this.acl).tests : t.deny if t.src == "tag:server"], ["tag:server-secrets-1:443"])
+    error_message = "No policy test denies servers port 443 of the Infisical server."
+  }
+}
+
+run "the_policy_still_builds_without_apps" {
+  command = plan
+  variables {
+    servers          = ["prod-1", "prod-2", "secrets-1"]
+    infisical_server = "secrets-1"
+    ci_apps          = {}
+  }
+
+  assert {
+    condition     = length(tailscale_federated_identity.ci) == 0 && length(jsondecode(tailscale_acl.this.acl).sshTests) == 0
+    error_message = "An identity or an SSH test is left without an app."
+  }
+  assert {
+    condition     = [for t in jsondecode(tailscale_acl.this.acl).tests : t.src] == ["tag:agent", "tag:ci-infra", "tag:ci-infra-plan", "tag:server"]
+    error_message = "The policy tests do not cover the agent, the infra runners and the servers."
+  }
+}
+
+run "rejects_one_repo_for_two_apps" {
+  command = plan
+  variables {
+    ci_apps = {
+      shop = { repo = "acme@11/shop@22", servers = ["prod-1"] }
+      blog = { repo = "acme@11/shop@22", servers = ["prod-2"] }
+    }
+  }
+  expect_failures = [var.ci_apps]
+}
+
+run "rejects_one_repo_for_two_apps_under_a_new_name" {
+  command = plan
+  variables {
+    ci_apps = {
+      shop = { repo = "acme@11/shop@22", servers = ["prod-1"] }
+      blog = { repo = "acme@11/renamed-shop@22", servers = ["prod-2"] }
+    }
+  }
+  expect_failures = [var.ci_apps]
+}
+
+run "rejects_an_app_name_that_ends_like_a_postgres_role" {
+  command = plan
+  variables {
+    ci_apps = { shop-owner = { repo = "acme@11/shop@22", servers = ["prod-1"] } }
+  }
+  expect_failures = [var.ci_apps]
+}
+
+run "rejects_an_app_that_would_get_the_infra_runner_tag" {
+  command = plan
+  variables {
+    ci_apps = { infra = { repo = "acme@11/shop@22", servers = ["prod-1"] } }
+  }
+  expect_failures = [var.ci_apps]
+}
+
+run "rejects_an_app_that_would_get_a_servers_tag" {
+  command = plan
+  variables {
+    ci_tag_prefix = "tag:server-"
+    ci_apps       = { prod-1 = { repo = "acme@11/shop@22", servers = ["prod-1"] } }
+  }
+  expect_failures = [var.ci_apps]
+}
+
+run "rejects_one_tag_for_two_roles" {
+  command = plan
+  variables {
+    dev_tag = "tag:agent"
+  }
+  expect_failures = [var.servers]
+}
+
+run "rejects_a_tag_without_the_tag_prefix" {
+  command = plan
+  variables {
+    infra_tag         = "slipway-infra"
+    server_tag        = "server"
+    ci_tag_prefix     = "ci-"
+    agent_tag         = "agent"
+    dev_tag           = "dev"
+    infra_ci_tag      = "ci-infra"
+    infra_plan_ci_tag = "ci-infra-plan"
+  }
+  expect_failures = [var.infra_tag, var.server_tag, var.ci_tag_prefix, var.agent_tag, var.dev_tag, var.infra_ci_tag, var.infra_plan_ci_tag]
+}

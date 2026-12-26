@@ -73,7 +73,7 @@ jobs:
 
       - name: shellcheck
         run: |
-          shellcheck scripts/*.sh tests/*.sh images/backup/*.sh \
+          shellcheck scripts/*.sh tests/*.sh images/backup/*.sh infra/modules/*/tests/*.sh \
             templates/platform/postgres/*.sh templates/service/.kamal/hooks/pre-deploy
 
       - name: hadolint
@@ -94,6 +94,10 @@ jobs:
             echo "== $dir"
             (cd "$dir" && tofu init -backend=false -input=false >/dev/null && tofu validate && { [ ! -d tests ] || tofu test; })
           done
+
+      # A test assert cannot see the actions of a plan, so a script reads its JSON.
+      - name: Removing an app forgets its backup bucket
+        run: infra/modules/r2-backups/tests/retire.sh
 
   # The collector config of templates/platform, checked by the pinned image itself.
   collector-config:
@@ -126,5 +130,7 @@ jobs:
         run: tests/pin-slipway.sh
       - name: rollback-guard
         run: tests/rollback-guard.sh
+      - name: plan-guard
+        run: tests/plan-guard.sh
       - name: app-database
         run: tests/app-database.sh

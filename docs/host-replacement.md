@@ -1,4 +1,4 @@
-# Replace a host
+# Replace, resize or remove a host
 
 A broken server is replaced, never repaired. OpenTofu creates a new server from the same code. The new server joins the tailnet on first boot.
 
@@ -6,9 +6,42 @@ The tailnet auth key is single-use and expires one hour after it is made. A new 
 
 Infrastructure changes run only through the infra workflow, in the GitHub environment `infra-apply`. A replacement does too. A laptop apply is a break-glass step for a time when GitHub Actions does not run. See [Break glass](#break-glass).
 
-WARNING: Replacing a server deletes its disk. The shared Postgres on it holds the database of every app on that server. All of them are lost. Take a fresh dump of each app first, or make sure that last night's dumps exist.
+WARNING: Replacing or removing a server deletes its disk. The shared Postgres on it holds the database of every app on that server. All of them are lost. Take a fresh dump of each app first, or make sure that last night's dumps exist.
 
-## Before you start
+## One server change at a time
+
+Four inputs of the infra workflow name a server. Each allows one step, in a manual run on `main`. Set at most one per run.
+
+| Input | What the run may do | What must be on `main` first |
+|---|---|---|
+| `unlock_server` | turn off the delete and rebuild protection | `delete_protection = false` for that server |
+| `resize_server` | change the server type in place | the new `server_type` |
+| `replace_server` | delete the server and its disk, and build a new one with a new tailnet key | nothing, but unlock the server first |
+| `destroy_server` | delete the server and its disk for good | the entry removed from `servers`, after an unlock |
+
+A pull request cannot name a server. When its change needs a named run, its plan passes with a warning, and the job summary names the input. After the merge, the apply of that push fails on purpose. Start the manual run right away. Each apply plans the whole environment, so every other infra apply fails until that run is done. The nightly drift check fails too.
+
+So change one server at a time, and finish one step before you merge the next. A pull request that no single run can apply fails its plan, for example one that unlocks two servers.
+
+A manual run applies everything on `main` that is not live yet, not only the step that it names. Read its plan first.
+
+## Unlock a server
+
+Hetzner refuses to delete a protected server. Every server is protected unless you say otherwise. Unlock it before you replace or remove it. A resize needs no unlock.
+
+1. In the infra repo, open a pull request that sets `delete_protection = false` for the server in `servers`. Change nothing else. Its plan passes with a warning that names `unlock_server=<server>`.
+
+   ```hcl
+   "<server>" = { server_type = "<type>", location = "<location>", delete_protection = false }
+   ```
+
+2. Merge it. The apply of that push fails on purpose.
+
+3. Right away, open Actions, then the `infra` workflow. Run it on `main` with `mode` set to `apply` and `unlock_server` set to `<server>`. If the environment `infra-apply` requires a reviewer, approve the run.
+
+The plan guard does not check that a server is unlocked. If you skip the unlock, Hetzner refuses the delete halfway through the apply. The tailnet key can be replaced or deleted by then.
+
+## Before you replace a server
 
 1. For each app on the server, take a fresh dump.
 
@@ -18,31 +51,35 @@ WARNING: Replacing a server deletes its disk. The shared Postgres on it holds th
 
 2. Write down each app on the server and its last live SHA. The `release-check` skill gives the SHA.
 
-3. In the Tailscale admin console, remove the old device `<server>`. If you skip this, the new server joins as `<server>-1`, and Kamal cannot find it.
+3. If the server runs the self-hosted Infisical, read [self-hosted-infisical.md](self-hosted-infisical.md) first. The workflows cannot read secrets until Infisical is back. Restore Infisical before the apps.
 
-4. If the server runs the self-hosted Infisical, read [self-hosted-infisical.md](self-hosted-infisical.md) first. The workflows cannot read secrets until Infisical is back. Restore Infisical before the apps.
+## Replace a server
 
-## Procedure
+1. Unlock the server as in [Unlock a server](#unlock-a-server).
 
-1. In the infra repo, open Actions, then the `infra` workflow. Run it on `main` with `mode` set to `plan` and `replace_server` set to `<server>`.
+2. In the infra repo, open Actions, then the `infra` workflow. Run it on `main` with `mode` set to `plan` and `replace_server` set to `<server>`.
 
-2. Read the plan in the job log. It must replace exactly one tailnet key and one server, and update the DNS records that point at the server. If it changes anything else, stop.
+3. Read the plan in the job log. It must replace exactly one tailnet key and one server, and update the DNS records that point at the server. If it changes anything else, stop.
 
-3. Run the workflow again on `main`, with `mode` set to `apply` and the same `replace_server`. If the environment `infra-apply` requires a reviewer, approve the run.
+4. In the Tailscale admin console, remove the old device `<server>`. If you skip this, the new server joins as `<server>-1`, and Kamal cannot find it. From now on, nobody reaches the old server over the tailnet.
 
-4. Wait until the server answers on the tailnet. First boot takes a few minutes.
+5. Run the workflow again on `main`, with `mode` set to `apply` and the same `replace_server`. If the environment `infra-apply` requires a reviewer, approve the run.
+
+6. Lock the new server. Open a pull request that removes `delete_protection = false` and merge it. The normal apply of that push turns the protection on. You do not have to wait for it. If the server runs the self-hosted Infisical, do this after Infisical is back, because the workflow reads its credentials there.
+
+7. Wait until the server answers on the tailnet. First boot takes a few minutes.
 
    ```sh
    tailscale ping <server>
    ```
 
-5. Check that cloud-init finished without errors.
+8. Check that cloud-init finished without errors.
 
    ```sh
    ssh deploy@<server> cloud-init status --long
    ```
 
-6. From the infra repo, in `platform/`, boot the shared Postgres and the collector. Kamal logs in to GHCR on the server first, so give it a token with `read:packages`. Log out after the boot, so that no long-lived token stays on the server.
+9. From the infra repo, in `platform/`, boot the shared Postgres and the collector. Kamal logs in to GHCR on the server first, so give it a token with `read:packages`. Log out after the boot, so that no long-lived token stays on the server.
 
    ```sh
    export KAMAL_REGISTRY_PASSWORD="$(gh auth token)"
@@ -50,52 +87,126 @@ WARNING: Replacing a server deletes its disk. The shared Postgres on it holds th
    kamal registry logout
    ```
 
-7. For each app, from a Slipway checkout, make its empty database and roles. If the app has its own `--statement-timeout`, `--idle-in-transaction-timeout` or `--connection-limit`, pass the same flags here. A run without them sets the defaults again.
+10. For each app, from a Slipway checkout, make its empty database and roles. If the app has its own `--statement-timeout`, `--idle-in-transaction-timeout` or `--connection-limit`, pass the same flags here. A run without them sets the defaults again.
+
+    ```sh
+    DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>
+    ```
+
+11. For each app, from its repo, boot the proxy and the backup accessory.
+
+    ```sh
+    export KAMAL_REGISTRY_PASSWORD="$(gh auth token)"
+    infisical run --env=prod --projectId=<id of project <app>> -- kamal proxy boot
+    infisical run --env=prod --projectId=<id of project <app>> -- kamal accessory boot backup
+    kamal registry logout
+    ```
+
+12. For each app, restore the dump. Use [restore.md](restore.md), section "If the whole server is gone".
+
+13. For each app, deploy its last live SHA again. Re-run the last successful deploy workflow in the GitHub Actions tab.
+
+14. For each app, run the `release-check` skill.
+
+15. Run the restore drill workflow for each app.
+
+## Resize a server
+
+A resize keeps the disk and every database on it. It stops the server.
+
+WARNING: The provider cuts the power of the server. It does not shut it down first. Every app on the server is down until it is back. Pick a quiet hour.
+
+1. Take a fresh dump of each app on the server, as in [Before you replace a server](#before-you-replace-a-server), step 1.
+
+2. If the new type has less memory, change the Postgres settings and the memory limits first. [design.md](design.md#how-many-apps-fit-on-one-server) has the values.
+
+3. In the infra repo, open a pull request that changes `server_type` in `servers`. Change nothing else. Its plan passes with a warning that names `resize_server=<server>`. A new `location` is not a resize. It replaces the server.
+
+4. Merge it. The apply of that push fails on purpose.
+
+5. Run the `infra` workflow on `main` with `mode` set to `plan` and `resize_server` set to `<server>`. The plan must update that server in place.
+
+6. Run it again with `mode` set to `apply` and the same `resize_server`. Do this soon, because other infra applies fail until then.
+
+7. Check that every container is back.
 
    ```sh
-   DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>
+   ssh deploy@<server> docker ps
    ```
 
-8. For each app, from its repo, boot the proxy and the backup accessory.
+8. For each app, run the `release-check` skill.
 
-   ```sh
-   export KAMAL_REGISTRY_PASSWORD="$(gh auth token)"
-   infisical run --env=prod --projectId=<id of project <app>> -- kamal proxy boot
-   infisical run --env=prod --projectId=<id of project <app>> -- kamal accessory boot backup
-   kamal registry logout
-   ```
+9. If the new type has more memory, raise the Postgres settings and the memory limits now. They take effect with `kamal accessory reboot db -d <server>`, which stops the database of every app on the server.
 
-9. For each app, restore the dump. Use [restore.md](restore.md), section "If the whole server is gone".
+A resize to a type with a bigger disk grows the disk. Hetzner cannot shrink it again, so you cannot go back to a type with a smaller disk.
 
-10. For each app, deploy its last live SHA again. Re-run the last successful deploy workflow in the GitHub Actions tab.
+## Remove a server
 
-11. For each app, run the `release-check` skill.
+1. Take a fresh dump of each app on the server.
 
-12. Run the restore drill workflow for each app.
+2. Move or retire every app on the server, and merge that. [retire-an-app.md](retire-an-app.md) retires one. No runbook covers a move yet. A new `server` in `apps` moves the DNS record and the CI access at once, but not the database or the containers.
+
+3. If the server runs the self-hosted Infisical, move that too, and change `infisical_server`.
+
+4. Unlock the server as in [Unlock a server](#unlock-a-server). Keep its entry in `servers` until the unlock run is done.
+
+5. Open a pull request that removes the entry from `servers`. Its plan passes with a warning that names `destroy_server=<server>`.
+
+6. Merge it. The apply of that push fails on purpose.
+
+7. Run the `infra` workflow on `main` with `mode` set to `plan` and `destroy_server` set to `<server>`. The plan must delete that server, its firewall and its tailnet key, and update the tailnet policy. If it changes anything else, stop.
+
+8. Run it again with `mode` set to `apply` and the same `destroy_server`.
+
+9. In the Tailscale admin console, remove the old device `<server>`.
+
+10. In the infra repo, delete `platform/config/deploy.<server>.yml`.
 
 ## Break glass
 
-Use this only when GitHub Actions cannot run and a server must be replaced now. It skips the review that the environment `infra-apply` gives.
+Use this only when GitHub Actions cannot run and a server must be replaced now. It skips the review that the environment `infra-apply` gives. The plan guard does not run by itself on a laptop, so you run it by hand.
 
 1. Open an issue in the infra repo first. Write why the workflow cannot run.
-2. On a machine on the tailnet, check out `main` of the infra repo. Go to `infra/envs/prod`.
-3. Load the apply credentials as an Infisical admin: `infisical run --env=prod --projectId=<id of project slipway-infra-apply> -- <command>`. For the Tailscale provider, use a Tailscale API key in `TAILSCALE_API_KEY`, because a laptop has no GitHub OIDC token. Delete the API key afterwards.
-4. Run the same plan as the workflow and read it:
+2. On a machine on the tailnet, check out `main` of the infra repo. Go to `infra/envs/prod`. Check out Slipway too, at the commit that the infra repo pins.
+3. As an Infisical admin, start a shell with the apply credentials: `infisical run --env=prod --projectId=<id of project slipway-infra-apply> -- bash`. In that shell, set the GitHub token if OpenTofu manages repo rules: `export GITHUB_TOKEN="$GITHUB_ADMIN_TOKEN"`. For the Tailscale provider, use a Tailscale API key in `TAILSCALE_API_KEY`, because a laptop has no GitHub OIDC token. Delete the API key afterwards.
+4. Prepare the folder:
 
    ```sh
-   tofu plan \
-     -replace='module.server["<server>"].tailscale_tailnet_key.this' \
-     -replace='module.server["<server>"].hcloud_server.this'
+   tofu init -lockfile=readonly -backend-config=backend.hcl
    ```
 
-5. Run `tofu apply` with the same two `-replace` flags.
-6. Go on with step 4 of the procedure.
-7. When GitHub Actions runs again, run the infra workflow with `mode` set to `plan`. It must show no change. Close the issue with the plan log.
+5. Unlock the server. Set `delete_protection = false` for it in `terraform.tfvars`. Do not commit that. Plan, check and apply:
+
+   ```sh
+   tofu plan -out=tfplan
+   tofu show -json tfplan | UNLOCK_SERVER=<server> <slipway checkout>/scripts/plan-guard.sh
+   tofu apply tfplan
+   ```
+
+   Read the plan before you apply. If the guard refuses it, stop.
+
+6. In the Tailscale admin console, remove the old device `<server>`.
+7. Replace the server with the same three steps:
+
+   ```sh
+   tofu plan -out=tfplan \
+     -replace='module.server["<server>"].tailscale_tailnet_key.this' \
+     -replace='module.server["<server>"].hcloud_server.this'
+   tofu show -json tfplan | REPLACE_SERVER=<server> <slipway checkout>/scripts/plan-guard.sh
+   tofu apply tfplan
+   ```
+
+8. Lock the new server. Undo your edit of `terraform.tfvars`, then run `tofu plan -out=tfplan` and `tofu apply tfplan`. Delete `tfplan` and close the shell.
+9. Go on with step 7 of [Replace a server](#replace-a-server).
+10. When GitHub Actions runs again, run the infra workflow with `mode` set to `plan`. It must show no change. Close the issue with the plan log.
+
+If the server that is gone runs your self-hosted Infisical, `infisical run` cannot help you. Make new provider tokens by hand. Take the state passphrase from your password manager.
 
 ## Notes
 
 - DNS follows the new IPv4 address in the same apply, because each record reads the server address.
 - The new server has a new SSH host key. Kamal and the drill read it over the tailnet.
+- The new server boots with today's cloud-init and the operator key of today. An existing server keeps the ones it was born with.
 - The new server gets the same tags. Each app's CI reaches it as soon as it joins.
 - `platform-db` makes a new TLS certificate on its first boot. Apps use `sslmode=require`, so they need no change.
 - Hetzner whole-disk backups belong to the old server. Hetzner deletes them with the server unless you convert one to a snapshot first.

@@ -16,10 +16,11 @@ locals {
   managed_tags  = concat([var.server_tag], values(local.server_tags), values(local.ci_tags), local.infra_ci_tags)
 
   # A self-hosted Infisical listens on its server's tailnet address only. Every
-  # runner that reads secrets joins the tailnet first, and servers may read too.
+  # runner that reads secrets joins the tailnet first. Servers get their secrets
+  # from CI at deploy time, so a stolen server must not reach Infisical.
   infisical         = var.infisical_server != ""
   infisical_tag     = local.infisical ? local.server_tags[var.infisical_server] : ""
-  infisical_readers = concat(values(local.ci_tags), local.infra_ci_tags, [var.server_tag])
+  infisical_readers = concat(values(local.ci_tags), local.infra_ci_tags)
 
   policy = {
     tagOwners = merge(
@@ -95,6 +96,10 @@ locals {
         src    = local.ci_tags[app]
         accept = ["${local.infisical_tag}:443"]
         deny   = ["${local.infisical_tag}:22", "${local.infisical_tag}:5432"]
+      }] : [],
+      local.infisical ? [{
+        src  = var.server_tag
+        deny = ["${local.infisical_tag}:443"]
       }] : [],
     )
 

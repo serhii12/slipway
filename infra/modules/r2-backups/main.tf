@@ -1,16 +1,22 @@
 terraform {
-  required_version = ">= 1.10"
+  # Older releases do not know lifecycle { destroy = false }.
+  required_version = ">= 1.12"
   required_providers {
     cloudflare = { source = "cloudflare/cloudflare", version = "~> 5.30" }
   }
 }
 
+# No plan may delete a backup, so all three resources set destroy = false.
+# When an app leaves the caller's for_each, OpenTofu forgets them, and the
+# bucket, its dumps and its lock stay in Cloudflare. prevent_destroy cannot do
+# this. It makes every plan without the app fail, and next to destroy = false
+# it has no effect.
 resource "cloudflare_r2_bucket" "this" {
   account_id = var.account_id
   name       = var.bucket_name
 
   lifecycle {
-    prevent_destroy = true
+    destroy = false
   }
 }
 
@@ -29,6 +35,12 @@ resource "cloudflare_r2_bucket_lock" "this" {
       max_age_seconds = var.lock_days * 86400
     }
   }]
+
+  # Without the lock, a stolen R2 key can delete every dump, even though the
+  # bucket itself stays.
+  lifecycle {
+    destroy = false
+  }
 }
 
 # A lock wins over a lifecycle rule, so expiry never removes a locked dump.
@@ -59,4 +71,9 @@ resource "cloudflare_r2_bucket_lifecycle" "this" {
       }
     },
   ]
+
+  # The dumps of a retired app must still expire.
+  lifecycle {
+    destroy = false
+  }
 }
