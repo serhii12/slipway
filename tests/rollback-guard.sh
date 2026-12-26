@@ -74,4 +74,73 @@ add services/api/db/migrations/0002_add.sql 'CREATE INDEX users_c1 ON users (c1)
 DIR=db/migrations allowed env APP_DIR=services/api
 pass "allows $NAME"
 
+# matches TEXT [FILE]: a new migration with TEXT alone must be reported.
+matches() {
+  local file="${2:-db/migrations/0002_x.sql}"
+  NAME="$1"
+  repo pattern; add "$file" "$1"; commit x
+  refused env
+  grep -qF "$file at " "$WORK/out" || fail "$NAME: wrong reason. $(cat "$WORK/out")"
+  pass "refuses $NAME"
+}
+matches 'ALTER TABLE users ALTER COLUMN c1 SET NOT NULL;'
+matches 'ALTER TABLE users ADD CONSTRAINT c1_len CHECK (length(c1) < 9);'
+matches 'ALTER TABLE users ADD FOREIGN KEY (c1) REFERENCES teams (id);'
+matches 'CREATE UNIQUE INDEX users_c1 ON users (c1);'
+matches "$(printf 'ALTER TABLE users\n  ADD COLUMN c7 text\n  NOT NULL;')"
+matches 'ALTER TABLE users ADD c7 text NOT NULL;'
+matches 'add_check_constraint :users, "c1 > 0"' db/migrations/0002_x.rb
+matches 'add_foreign_key :users, :teams' db/migrations/0002_x.rb
+matches 'add_unique_constraint :users, :c1' db/migrations/0002_x.rb
+matches 'change_column_null :users, :c1, false' db/migrations/0002_x.rb
+matches 'add_column :users, :c7, :string, null: false' db/migrations/0002_x.rb
+matches 'add_index :users, :c1, unique: true' db/migrations/0002_x.rb
+matches 'op.create_index("users_c1", "users", ["c1"], unique=True)' db/migrations/0002_x.py
+matches 'op.create_foreign_key("fk", "users", "teams", ["c1"], ["id"])' db/migrations/0002_x.py
+matches 'op.alter_column("users", "c1", nullable=False)' db/migrations/0002_x.py
+
+NAME="a new table with NOT NULL columns, next to a nullable new column"
+repo create; add db/migrations/0002_teams.sql "$(printf -- '-- Add the teams table\nCREATE TABLE teams (\n  id bigint NOT NULL,\n  name text NOT NULL\n);')"; commit create
+allowed env
+add db/migrations/0003_both.sql "$(printf 'ALTER TABLE users ADD COLUMN c7 text;\nCREATE TABLE tags (id bigint NOT NULL);')"; commit both
+allowed env
+pass "allows $NAME"
+
+NAME="a migrations path outside the repo, also through a symlink"
+repo outside; mkdir -p "$WORK/elsewhere"; ln -s "$WORK/elsewhere" link; add db/migrations/0002_x.sql 'SELECT 1;'; commit x
+for dir in ../elsewhere link . db/../..; do
+  DIR="$dir" refused env
+  grep -q 'is outside the repo' "$WORK/out" || fail "$NAME: wrong reason for $dir. $(cat "$WORK/out")"
+done
+DIR=db/../db//migrations/ allowed env
+pass "refuses $NAME"
+
+NAME="an applied contract with the same text as a newer one that never ran"
+repo twin; add db/migrations/0002_drop.sql 'DROP TABLE legacy;'; commit drop
+add db/migrations/0003_drop_again.sql 'DROP TABLE legacy;'; commit again
+refused env LIVE_MIGRATION=2
+grep -q '0002_drop.sql' "$WORK/out" || fail "$NAME: wrong reason. $(cat "$WORK/out")"
+pass "refuses $NAME"
+
+NAME="a history that git cannot list"
+repo broken; add db/migrations/0002_add.sql 'CREATE INDEX users_c1 ON users (c1);'; commit add
+allowed env
+mkdir -p "$WORK/gitshim"
+for sub in rev-list diff-tree; do
+  # shellcheck disable=SC2016 # the shim expands $1 and $@, not this script
+  printf '#!/bin/sh\n[ "$1" = %s ] && exit 1\nexec "%s" "$@"\n' "$sub" "$(command -v git)" >"$WORK/gitshim/git"
+  chmod 0755 "$WORK/gitshim/git"
+  refused env PATH="$WORK/gitshim:$PATH"
+  grep -q 'Cannot list' "$WORK/out" || fail "$NAME: wrong reason with a failing $sub. $(cat "$WORK/out")"
+done
+pass "refuses $NAME"
+
+NAME="a DROP in a migration whose file name git would quote"
+for file in '0002_é.sql' '0002 "quoted" name.sql'; do
+  repo quoted; add "db/migrations/$file" 'DROP TABLE users;'; commit drop
+  refused env
+  grep -q '0002' "$WORK/out" || fail "$NAME: wrong reason for $file. $(cat "$WORK/out")"
+done
+pass "refuses $NAME"
+
 echo "all rollback-guard tests passed"

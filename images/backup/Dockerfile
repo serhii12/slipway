@@ -26,6 +26,8 @@ WORKDIR /fetch
 # rclone comes from rclone.org because the Debian package lags behind.
 # Each license text ships next to its binary. The rclone zip and the
 # supercronic binary carry none, so they come from the release tag.
+# --retry: one 503 from a download host failed a whole CI run. The checksums
+# still decide what gets in.
 RUN case "$TARGETARCH" in \
       amd64) sc=e618162b8c48b42027460defcfebf68349011c99c65e263a9965623a035be48f; \
              ag=63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd; \
@@ -35,15 +37,15 @@ RUN case "$TARGETARCH" in \
              rc=3eef4b7ed3f71f9d8c37ab63939caafb35f61441819bb91c53b4ce5c1181c698 ;; \
       *) echo "unsupported arch $TARGETARCH" >&2; exit 1 ;; \
     esac \
- && curl -fsSLo supercronic "https://github.com/aptible/supercronic/releases/download/${SUPERCRONIC_VERSION}/supercronic-linux-${TARGETARCH}" \
+ && curl -fsSL --retry 5 --retry-all-errors -o supercronic "https://github.com/aptible/supercronic/releases/download/${SUPERCRONIC_VERSION}/supercronic-linux-${TARGETARCH}" \
  && echo "$sc  supercronic" | sha256sum -c - \
- && curl -fsSLo supercronic-LICENSE "https://raw.githubusercontent.com/aptible/supercronic/${SUPERCRONIC_VERSION}/LICENSE.md" \
+ && curl -fsSL --retry 5 --retry-all-errors -o supercronic-LICENSE "https://raw.githubusercontent.com/aptible/supercronic/${SUPERCRONIC_VERSION}/LICENSE.md" \
  && echo "f61b5a0800deae2cca667eaf6429e92613db156226eaa7cdb139dbc803001ae3  supercronic-LICENSE" | sha256sum -c - \
- && curl -fsSLo age.tgz "https://github.com/FiloSottile/age/releases/download/${AGE_VERSION}/age-${AGE_VERSION}-linux-${TARGETARCH}.tar.gz" \
+ && curl -fsSL --retry 5 --retry-all-errors -o age.tgz "https://github.com/FiloSottile/age/releases/download/${AGE_VERSION}/age-${AGE_VERSION}-linux-${TARGETARCH}.tar.gz" \
  && echo "$ag  age.tgz" | sha256sum -c - \
- && curl -fsSLo rclone.zip "https://downloads.rclone.org/${RCLONE_VERSION}/rclone-${RCLONE_VERSION}-linux-${TARGETARCH}.zip" \
+ && curl -fsSL --retry 5 --retry-all-errors -o rclone.zip "https://downloads.rclone.org/${RCLONE_VERSION}/rclone-${RCLONE_VERSION}-linux-${TARGETARCH}.zip" \
  && echo "$rc  rclone.zip" | sha256sum -c - \
- && curl -fsSLo rclone-COPYING "https://raw.githubusercontent.com/rclone/rclone/${RCLONE_VERSION}/COPYING" \
+ && curl -fsSL --retry 5 --retry-all-errors -o rclone-COPYING "https://raw.githubusercontent.com/rclone/rclone/${RCLONE_VERSION}/COPYING" \
  && echo "8cd2e9e750b90a04b7d82dbbca3930c696ae0309d7c10464f90a44f45754cd04  rclone-COPYING" | sha256sum -c - \
  && tar -xzf age.tgz \
  && unzip -q rclone.zip \

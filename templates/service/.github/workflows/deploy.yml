@@ -1,4 +1,6 @@
-# Deploys after the ci workflow passes on the default branch.
+# Deploys after the ci workflow passes on the default branch. A manual run
+# on the default branch deploys one chosen commit, for example onto a replaced
+# server. It does not wait for ci, so pick a commit that passed.
 # Run scripts/pin-slipway.sh from the Slipway repo to replace <full-sha>.
 name: deploy
 
@@ -7,24 +9,40 @@ on:
     workflows: [ci]
     types: [completed]
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit SHA to deploy. Empty means the newest commit on the default branch.
+        type: string
+        default: ""
+      first_deploy:
+        description: Only for the first deploy of the app, or its first deploy onto a replaced server.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   deploy:
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     uses: <owner>/slipway/.github/workflows/deploy.yml@<full-sha>
     with:
+      # The same name as service in config/deploy.yml.
       app: <app>
       app_dir: .
       app_url: https://<app>.example.com
       # A private repo needs GitHub Enterprise Cloud for attestations.
-      # On Free, Pro or Team, a private repo sets attest: false.
+      # On Free, Pro or Team, a private repo sets attest: false. Then nothing
+      # can verify an existing image, so every run builds the commit again.
       attest: true
-      # true only for the first deploy, when /version.json cannot answer yet.
-      # Remove it in the next pull request.
-      first_deploy: false
+      sha: ${{ inputs.sha || '' }}
+      # The last value applies after ci. For the first deploy, when
+      # /version.json cannot answer yet, start a manual run with first_deploy.
+      # Or set the last value to true and set it back in the next pull request.
+      first_deploy: ${{ inputs.first_deploy || false }}
     # A called workflow gets no more than these. attestations and id-token
     # let it sign the image provenance and SBOM.
     permissions:

@@ -62,8 +62,10 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
    docker exec "$APP-backup" sh -c "rclone cat \"r2:\$R2_BUCKET/$APP/$KEY.dump.age\"" \
      | age -d -i <(printf '%s\n' "$AGE_IDENTITY") \
      | docker exec -i -u postgres platform-db pg_restore -d "${DB}_restore" \
-         --no-owner --role="$OWNER" --single-transaction
+         --no-owner --role="$OWNER" --exit-on-error
    ```
+
+   The restore stops at the first error. If it stops, drop `"${DB}_restore"` and start again at step 5. The drill restores with the same flag.
 
 7. Compute a receipt of the new database. The migrations table and the receipt queries come from the backup container, so they match the app's settings and image.
 
