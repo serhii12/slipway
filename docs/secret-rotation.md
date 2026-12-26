@@ -112,7 +112,7 @@ CI has no SSH key. To cut off one app's CI at once, remove its identity in the T
 1. In Cloudflare, create a new R2 token with Object Read & Write on the bucket `<prefix>-<app>` only.
 2. Update both `RCLONE_CONFIG_R2_*` values in the Infisical project `<app>`.
 3. Reboot the backup accessory of that app as in the database procedure, step 5.
-4. Run the backup once by hand: `docker exec <app>-backup /backup.sh`.
+4. Run the backup once by hand: `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`. The setting skips the nightly start delay.
 5. Delete the old token in Cloudflare.
 
 ### The age identity

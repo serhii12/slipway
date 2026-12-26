@@ -120,7 +120,7 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
 14. Take a fresh backup now, so that the next drill tests the restored data.
 
     ```sh
-    docker exec "$APP-backup" /backup.sh
+    docker exec -e BACKUP_JITTER_SECONDS=0 "$APP-backup" /backup.sh
     ```
 
 15. After 7 days without problems, delete the old database.

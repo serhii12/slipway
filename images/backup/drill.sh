@@ -8,7 +8,7 @@ RECEIPT_SQL="${RECEIPT_SQL:-/receipt.sql}"
 MIGRATIONS_SCHEMA="${MIGRATIONS_SCHEMA:-public}"
 MIGRATIONS_TABLE="${MIGRATIONS_TABLE:-schema_migrations}"
 MIGRATIONS_COLUMN="${MIGRATIONS_COLUMN:-id}"
-# Nightly at 03:00 UTC, so a healthy bucket always has a dump younger than this.
+# Nightly at 03:00 UTC plus a fixed delay per app, so a healthy bucket always has a dump younger than this.
 MAX_DUMP_AGE_HOURS="${MAX_DUMP_AGE_HOURS:-26}"
 # A dump is named when it starts and stored when it ends.
 MAX_DUMP_DURATION_HOURS="${MAX_DUMP_DURATION_HOURS:-6}"

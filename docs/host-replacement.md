@@ -13,7 +13,7 @@ WARNING: Replacing a server deletes its disk. The shared Postgres on it holds th
 1. For each app on the server, take a fresh dump.
 
    ```sh
-   ssh deploy@<server> docker exec <app>-backup /backup.sh
+   ssh deploy@<server> docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh
    ```
 
 2. Write down each app on the server and its last live SHA. The `release-check` skill gives the SHA.

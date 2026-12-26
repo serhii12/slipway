@@ -61,9 +61,17 @@ jobs:
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           docker push "$IMAGE"
-          digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)"
+          # The tag can move between the push and a read, so the digest comes
+          # from the push. The registry must then agree with it.
+          digest="$(docker image inspect --format '{{json .RepoDigests}}' "$IMAGE" \
+            | jq -r --arg name "${IMAGE%:*}@" '[.[] | select(startswith($name))][0] // "" | ltrimstr($name)')"
           if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::The registry gave no digest for $IMAGE"
+            echo "::error::The push gave no digest for $IMAGE"
+            exit 1
+          fi
+          remote="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)"
+          if [ "$remote" != "$digest" ]; then
+            echo "::error::$IMAGE names $remote in the registry, not the pushed $digest"
             exit 1
           fi
           echo "IMAGE_NAME=${IMAGE%:*}" >>"$GITHUB_ENV"

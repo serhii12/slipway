@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Usage: app-database.sh [--container NAME] [--connection-limit N] APP
+# Usage: app-database.sh [--container NAME] [--connection-limit N]
+#          [--statement-timeout TIME] [--idle-in-transaction-timeout TIME] APP
 #
 # Creates or updates the database and the roles of one app on the shared
 # Postgres of a server. Every statement checks first, so a second run
@@ -19,20 +20,33 @@
 # or tilde (openssl rand -hex 32 gives one). Those characters need no
 # escaping in a URL or in SQL.
 #
+# APP must not end in -app, -owner or -backup: its group role would have the
+# name of a login role of another app.
+#
+#   --statement-timeout            default 60s, for <db>_app only
+#   --idle-in-transaction-timeout  default 5min, for <db>_app only
+# TIME is a number with ms, s, min or h, for example 90s. 0 turns the timeout
+# off. Every run sets both, so pass a non-default value on every run.
+# A new value applies to new connections only.
+#
 # The SQL goes to `docker exec -u postgres <container> psql` on stdin, over
 # the socket inside the container. No password is in a command line or in
 # OpenTofu state, and Postgres needs no superuser login over the network.
 set -euo pipefail
 
-usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 container=platform-db
 db_limit=30
+statement_timeout=60s
+idle_timeout=5min
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --container) container="${2:?--container needs a name}"; shift ;;
     --connection-limit) db_limit="${2:?--connection-limit needs a number}"; shift ;;
+    --statement-timeout) statement_timeout="${2:?--statement-timeout needs a time}"; shift ;;
+    --idle-in-transaction-timeout) idle_timeout="${2:?--idle-in-transaction-timeout needs a time}"; shift ;;
     -h|--help) usage 0 ;;
     -*) echo "Unknown flag: $1" >&2; usage ;;
     *) args+=("$1") ;;
@@ -45,6 +59,10 @@ app="${args[0]}"
 die() { echo "app-database: $*" >&2; exit 1; }
 
 [[ "$app" =~ ^[a-z][a-z0-9-]{0,39}$ ]] || die "APP must be lowercase letters, digits and dashes, and start with a letter."
+case "$app" in
+  *-app|*-owner|*-backup)
+    die "APP must not end in -app, -owner or -backup. The group role of $app would be ${app//-/_}, the name of a login role of the app ${app%-*}." ;;
+esac
 db="${app//-/_}"
 case "$db" in
   postgres|template0|template1|pg_*) die "$db is a name that Postgres reserves." ;;
@@ -52,14 +70,22 @@ esac
 [[ "$db_limit" =~ ^[1-9][0-9]{0,3}$ ]] || die "--connection-limit must be a number from 1 to 9999."
 [[ "$container" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "--container must be a container name."
 
-# parse NAME ROLE: checks the URL in $NAME and prints its password.
-host_port=""
+# The digit counts keep every value under the Postgres maximum of 2147483647 ms,
+# so a bad value fails here and not halfway through the SQL.
+time_re='^(0|[1-9][0-9]{0,6}ms|[1-9][0-9]{0,5}s|[1-9][0-9]{0,3}min|[1-9][0-9]?h)$'
+[[ "$statement_timeout" =~ $time_re ]] || die "--statement-timeout must be 0 or a number with ms, s, min or h, for example 60s."
+[[ "$idle_timeout" =~ $time_re ]] || die "--idle-in-transaction-timeout must be 0 or a number with ms, s, min or h, for example 5min."
+
+# parse NAME ROLE VAR: checks the URL in $NAME and puts its password in VAR.
+# Never call it in $(...). A subshell would lose host_port, and then the
+# check that all three URLs name one server could not fire.
+host_port="" owner_pw="" app_pw="" backup_pw=""
 parse() {
-  local name="$1" role="$2" url="${!1:-}"
+  local name="$1" role="$2" var="$3" url="${!1:-}"
   [ -n "$url" ] || die "$name is empty. Run this under infisical run for the project of $app."
   local re='^postgres(ql)?://([a-z0-9_]+):([A-Za-z0-9._~-]+)@([A-Za-z0-9.-]+)(:[0-9]+)?/([a-z0-9_]+)\?(.*)$'
   [[ "$url" =~ $re ]] || die "$name is not postgres://<role>:<password>@<host>:<port>/<db>?sslmode=require with the allowed password characters."
-  local user="${BASH_REMATCH[2]}" pass="${BASH_REMATCH[3]}" hp="${BASH_REMATCH[4]}${BASH_REMATCH[5]}" dbname="${BASH_REMATCH[6]}" query="${BASH_REMATCH[7]}"
+  local user="${BASH_REMATCH[2]}" pass="${BASH_REMATCH[3]}" hp="${BASH_REMATCH[4]}${BASH_REMATCH[5]:-:5432}" dbname="${BASH_REMATCH[6]}" query="${BASH_REMATCH[7]}"
   [ "$user" = "$role" ] || die "$name logs in as $user. It must log in as $role."
   [ "$dbname" = "$db" ] || die "$name names the database $dbname. It must name $db."
   [[ "&$query&" =~ \&sslmode=(require|verify-ca|verify-full)\& ]] || die "$name has no sslmode=require. The server refuses connections without TLS."
@@ -69,11 +95,11 @@ parse() {
   elif [ "$host_port" != "$hp" ]; then
     die "$name names $hp, but another URL names $host_port. All three must name the same server."
   fi
-  printf '%s' "$pass"
+  printf -v "$var" '%s' "$pass"
 }
-owner_pw="$(parse MIGRATE_DATABASE_URL "${db}_owner")"
-app_pw="$(parse DATABASE_URL "${db}_app")"
-backup_pw="$(parse BACKUP_DATABASE_URL "${db}_backup")"
+parse MIGRATE_DATABASE_URL "${db}_owner" owner_pw
+parse DATABASE_URL "${db}_app" app_pw
+parse BACKUP_DATABASE_URL "${db}_backup" backup_pw
 [ "$owner_pw" != "$app_pw" ] && [ "$owner_pw" != "$backup_pw" ] && [ "$app_pw" != "$backup_pw" ] \
   || die "The three roles must have three different passwords."
 
@@ -81,7 +107,11 @@ echo "Setting up database $db and its roles in $container${DOCKER_HOST:+ on $DOC
 
 # Every value was checked above against a character set that needs no
 # quoting, so the \set lines below cannot break out of their quotes.
-docker exec -i -u postgres "$container" psql -X -q -v ON_ERROR_STOP=1 -d postgres <<SQL
+# printf is a shell builtin, so the passwords are in no command line. They stay
+# out of the here-document, which bash can write to a temp file.
+{
+printf "\\set %s '%s'\n" owner_pw "$owner_pw" app_pw "$app_pw" backup_pw "$backup_pw"
+cat <<SQL
 -- A slow CREATE ROLE must not write its password to the log.
 SET log_statement = 'none';
 SET log_min_duration_statement = -1;
@@ -91,16 +121,29 @@ SET client_min_messages = warning;
 \set owner '${db}_owner'
 \set app '${db}_app'
 \set backup '${db}_backup'
-\set owner_pw '$owner_pw'
-\set app_pw '$app_pw'
-\set backup_pw '$backup_pw'
 \set db_limit $db_limit
+
+-- The name rule above came later than some apps. An ALTER ROLE below could
+-- take the login away from another app, so stop before the first change.
+DO \$guard\$
+DECLARE taken text;
+BEGIN
+  SELECT string_agg(rolname, ', ') INTO taken FROM pg_roles
+    WHERE (rolname = '$db' AND rolcanlogin)
+       OR (rolname IN ('${db}_owner', '${db}_app', '${db}_backup') AND NOT rolcanlogin);
+  IF taken IS NOT NULL THEN
+    RAISE EXCEPTION 'The role % exists with another purpose. $db must be a role that cannot log in, and ${db}_owner, ${db}_app and ${db}_backup must be roles that can. Another app may own it. Nothing was changed.', taken;
+  END IF;
+END
+\$guard\$;
 
 -- pg_hba.conf admits a role only to the database whose group role it is
 -- in (samerole). The group holds no privilege and cannot log in.
 SELECT format('CREATE ROLE %I NOLOGIN', :'db')
   WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'db') \gexec
-SELECT format('CREATE ROLE %I', r) FROM unnest(ARRAY[:'owner', :'app', :'backup']) AS r
+-- LOGIN from the start, so a run that stops here does not trip the check above
+-- next time. Without a password, nobody can log in yet.
+SELECT format('CREATE ROLE %I LOGIN', r) FROM unnest(ARRAY[:'owner', :'app', :'backup']) AS r
   WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) \gexec
 ALTER ROLE :"db" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE :"owner" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
@@ -108,6 +151,11 @@ ALTER ROLE :"owner" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBY
 -- Row-level security binds this role, and it owns nothing, so it cannot turn it off.
 ALTER ROLE :"app" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT
   CONNECTION LIMIT :db_limit PASSWORD :'app_pw';
+-- A stuck query or a forgotten transaction of one app holds locks and
+-- connections on a server that every app shares. Never set these two on the
+-- owner or backup role: they would kill long migrations and pg_dump.
+ALTER ROLE :"app" SET statement_timeout = '$statement_timeout';
+ALTER ROLE :"app" SET idle_in_transaction_session_timeout = '$idle_timeout';
 -- pg_dump refuses a table with row-level security unless the role bypasses it.
 -- The role can only read, because it holds SELECT and nothing else.
 ALTER ROLE :"backup" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS NOINHERIT
@@ -145,5 +193,6 @@ SELECT format('GRANT USAGE ON SCHEMA %I TO %I, %I', nspname, :'app', :'backup'),
   FROM pg_namespace
   WHERE nspname NOT LIKE 'pg\_%' AND nspname <> 'information_schema' \gexec
 SQL
+} | docker exec -i -u postgres "$container" psql -X -q -v ON_ERROR_STOP=1 -d postgres
 
 echo "Database $db is ready: ${db}_owner, ${db}_app and ${db}_backup can reach it, and no other database."

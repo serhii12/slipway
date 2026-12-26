@@ -12,12 +12,18 @@ pass() { echo "ok - $*"; }
 
 git -c init.defaultBranch=main init -q "$WORK/upstream"
 g() { git -C "$WORK/upstream" -c user.name=t -c user.email=t@example.com "$@"; }
+# GitHub serves partial clones, so the test repo does too.
+g config uploadpack.allowFilter true
 g commit -q --allow-empty -m one
 g tag -a v1.0.0 -m "release one"
 first="$(g rev-parse HEAD)"
 tag_object="$(g rev-parse v1.0.0)"
 g commit -q --allow-empty -m two
 second="$(g rev-parse HEAD)"
+g checkout -q -b unmerged
+g commit -q --allow-empty -m three
+unmerged="$(g rev-parse HEAD)"
+g checkout -q main
 URL="file://$WORK/upstream"
 
 make_caller() {
@@ -37,7 +43,7 @@ YAML
     >"$WORK/caller/infra/main.tf"
 }
 
-snapshot() { (cd "$WORK/caller" && find . -type f -exec sha256sum {} + | sort); }
+snapshot() { (cd "$WORK/caller" && find . -type f -exec cksum {} + | sort); }
 
 # --- A dry run prints the change and writes nothing.
 make_caller
@@ -52,7 +58,7 @@ pass "dry run shows the diff and changes nothing"
 "$PIN" --write --url "$URL" --no-image-check v1.0.0 "$WORK/caller" >/dev/null
 grep -q "deploy.yml@$first # v1.0.0\$" "$WORK/caller/.github/workflows/deploy.yml" \
   || fail "uses line not pinned to the tag's commit"
-grep -q "$tag_object" -r "$WORK/caller" && fail "pinned the tag object instead of the commit"
+grep -rq "$tag_object" "$WORK/caller" && fail "pinned the tag object instead of the commit"
 grep -q "slipway-backup:$first\$" "$WORK/caller/config/deploy.yml" || fail "backup image not pinned"
 grep -q "?ref=$first\"" "$WORK/caller/infra/main.tf" || fail "module source not pinned"
 pass "tag resolves to its commit in workflows, Kamal and OpenTofu files"
@@ -68,7 +74,7 @@ pass "refs of other repos stay untouched"
 "$PIN" --write --url "$URL" --no-image-check main "$WORK/caller" >/dev/null
 grep -q "deploy.yml@$second # main\$" "$WORK/caller/.github/workflows/deploy.yml" || fail "existing pin not moved"
 grep -q "slipway-backup:$second\$" "$WORK/caller/config/deploy.yml" || fail "existing image pin not moved"
-grep -q "$first" -r "$WORK/caller" && fail "old SHA left behind"
+grep -rq "$first" "$WORK/caller" && fail "old SHA left behind"
 pass "re-pinning moves every earlier pin"
 
 # --- A ref that does not exist fails and writes nothing.
@@ -81,8 +87,11 @@ pass "unknown ref fails and changes nothing"
 
 # --- A caller with only placeholders needs --repo, and <owner> is filled in.
 make_caller
-sed -i 's#acme/slipway/#<owner>/slipway/#; s#ghcr.io/acme/#ghcr.io/<owner>/#' \
-  "$WORK/caller/.github/workflows/deploy.yml" "$WORK/caller/config/deploy.yml"
+# sed -i takes different arguments on macOS and Linux.
+for f in "$WORK/caller/.github/workflows/deploy.yml" "$WORK/caller/config/deploy.yml"; do
+  sed 's#acme/slipway/#<owner>/slipway/#; s#ghcr.io/acme/#ghcr.io/<owner>/#' "$f" >"$WORK/edited"
+  cat "$WORK/edited" >"$f"
+done
 if "$PIN" --url "$URL" --no-image-check "$first" "$WORK/caller" >/dev/null 2>&1; then
   fail "ran without knowing which repo to pin"
 fi
@@ -92,5 +101,28 @@ grep -q "uses: Acme/slipway/.github/workflows/deploy.yml@$first\$" "$WORK/caller
 grep -q "ghcr.io/acme/slipway-backup:$first\$" "$WORK/caller/config/deploy.yml" \
   || fail "image owner not lowercased for GHCR"
 pass "placeholders take the --repo owner, lowercased for GHCR"
+
+# --- A SHA given by hand must be a commit on the default branch.
+export TMPDIR="$WORK/tmp"
+mkdir -p "$TMPDIR"
+make_caller
+"$PIN" --write --url "$URL" --no-image-check "$first" "$WORK/caller" >/dev/null || fail "a SHA on the default branch was refused"
+grep -q "deploy.yml@$first\$" "$WORK/caller/.github/workflows/deploy.yml" || fail "SHA on the default branch not pinned"
+before="$(snapshot)"
+for bad in "$unmerged" "$tag_object" 0123456789012345678901234567890123456789; do
+  if "$PIN" --write --url "$URL" --no-image-check "$bad" "$WORK/caller" >"$WORK/out" 2>&1; then
+    fail "$bad is not a commit on the default branch, but it was accepted"
+  fi
+  grep -q 'is not a commit on the default branch' "$WORK/out" || fail "wrong reason: $(cat "$WORK/out")"
+done
+[ "$(snapshot)" = "$before" ] || fail "a refused SHA changed files"
+[ -z "$(ls -A "$TMPDIR")" ] || fail "temp files left behind: $(ls -A "$TMPDIR")"
+pass "a SHA on the default branch passes. One on another branch, a tag object and an unknown one are refused"
+
+"$PIN" --write --allow-unmerged --url "$URL" --no-image-check "$unmerged" "$WORK/caller" >/dev/null 2>"$WORK/out" \
+  || fail "--allow-unmerged did not let the SHA through"
+grep -q '^Warning: --allow-unmerged' "$WORK/out" || fail "--allow-unmerged gave no warning"
+grep -q "deploy.yml@$unmerged\$" "$WORK/caller/.github/workflows/deploy.yml" || fail "--allow-unmerged did not pin"
+pass "--allow-unmerged pins an unmerged SHA with a warning"
 
 echo "all pin-slipway tests passed"

@@ -11,6 +11,7 @@
 - [Secret rotation](docs/secret-rotation.md): every secret with owner, scope, rotate-by date and procedure
 - [Self-hosted Infisical](docs/self-hosted-infisical.md): run the open-source Infisical on the tailnet before the second app
 - [AGENTS.md](AGENTS.md): rules for coding agents that change this repo
+- [Changelog](CHANGELOG.md): what each change means for a repo that moves its pin
 
 ## Workflows
 
