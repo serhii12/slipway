@@ -115,9 +115,17 @@ for bad in "$unmerged" "$tag_object" 0123456789012345678901234567890123456789; d
   fi
   grep -q 'is not a commit on the default branch' "$WORK/out" || fail "wrong reason: $(cat "$WORK/out")"
 done
+# A hook exports GIT_DIR. The commit below exists in that repo only.
+git init -q "$WORK/other"
+git -C "$WORK/other" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m other
+other="$(git -C "$WORK/other" rev-parse HEAD)"
+if GIT_DIR="$WORK/other/.git" "$PIN" --write --url "$URL" --no-image-check "$other" "$WORK/caller" >"$WORK/out" 2>&1; then
+  fail "a commit of the repo in GIT_DIR was accepted"
+fi
+grep -q 'is not a commit on the default branch' "$WORK/out" || fail "wrong reason with GIT_DIR: $(cat "$WORK/out")"
 [ "$(snapshot)" = "$before" ] || fail "a refused SHA changed files"
 [ -z "$(ls -A "$TMPDIR")" ] || fail "temp files left behind: $(ls -A "$TMPDIR")"
-pass "a SHA on the default branch passes. One on another branch, a tag object and an unknown one are refused"
+pass "a SHA on the default branch passes. One on another branch, a tag object, an unknown one and one from GIT_DIR are refused"
 
 "$PIN" --write --allow-unmerged --url "$URL" --no-image-check "$unmerged" "$WORK/caller" >/dev/null 2>"$WORK/out" \
   || fail "--allow-unmerged did not let the SHA through"

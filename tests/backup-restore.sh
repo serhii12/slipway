@@ -120,17 +120,24 @@ super() { docker exec -u postgres "$DB" psql -X -At -q -v ON_ERROR_STOP=1 -d pos
 for role in owner app backup; do PW[gamma.$role]="$(pw)"; PW[delta.$role]="$(pw)"; done
 gamma_pw="$(pw)"
 super -c "CREATE ROLE gamma LOGIN PASSWORD '$gamma_pw'" -c 'CREATE DATABASE gamma OWNER gamma' -c 'CREATE ROLE delta_app NOLOGIN'
+# What an earlier version left behind: the group of another app that can log in.
+# One still has its member, one still has its database.
+for role in owner app backup; do PW[epsilon.$role]="$(pw)"; PW[zeta.$role]="$(pw)"; done
+super -c 'CREATE ROLE epsilon_app LOGIN' -c 'CREATE ROLE epsilon_app_owner LOGIN' -c 'GRANT epsilon_app TO epsilon_app_owner' \
+  -c 'CREATE ROLE zeta_app LOGIN' -c 'CREATE DATABASE zeta_app'
 gamma_login() { docker exec "$CLIENT" psql "$(url gamma "$gamma_pw" gamma)" -Xc 'select 1' >/dev/null 2>&1; }
 gamma_login || fail "the role gamma cannot log in before the test"
-for app in gamma delta; do
+for app in gamma delta epsilon zeta; do
   if provision "$app" >"$WORK/provision.out" 2>&1; then fail "app-database.sh took over a role of another app for $app"; fi
   grep -q 'exists with another purpose' "$WORK/provision.out" || fail "wrong reason for $app: $(cat "$WORK/provision.out")"
 done
 gamma_login || fail "a refused run took the login away from the role gamma"
-[ "$(super -c "select string_agg(rolname || ' ' || rolcanlogin, ',' order by rolname) from pg_roles where rolname ~ '^(gamma|delta)'")" = "delta_app false,gamma true" ] \
+[ "$(super -c "select string_agg(rolname || ' ' || rolcanlogin, ',' order by rolname) from pg_roles where rolname ~ '^(gamma|delta|epsilon|zeta)'")" = "delta_app false,epsilon_app true,epsilon_app_owner true,gamma true,zeta_app true" ] \
   || fail "a refused run changed or made roles"
-super -c 'DROP DATABASE gamma' -c 'DROP ROLE gamma, delta_app'
-pass "app-database.sh refuses a group role that can log in and a login role that cannot, and changes nothing"
+[ -z "$(super -c "select rolname from pg_authid where rolname ~ '^(epsilon|zeta)' and rolpassword is not null")" ] \
+  || fail "a refused run set a password on the group role of another app"
+super -c 'DROP DATABASE gamma' -c 'DROP DATABASE zeta_app' -c 'DROP ROLE gamma, delta_app, epsilon_app_owner, epsilon_app, zeta_app'
+pass "app-database.sh refuses a group role that can log in, a login role that cannot, and a login role that is the group of another app. It changes nothing"
 
 # --- Each role reaches its own database and no other.
 for app in alpha beta; do

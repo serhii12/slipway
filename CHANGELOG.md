@@ -16,10 +16,12 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 ### Fixed
 
 - `scripts/app-database.sh` did not check that the three URLs name one server. It checks now. A URL without a port counts as port 5432.
-- `scripts/app-database.sh` could take the login away from a role of another app. It stops before any change when a role name exists with another purpose.
+- `scripts/app-database.sh` could take the login away from a role of another app. It stops before any change when a role name exists with another purpose. If an interrupted run of the old script left a role that cannot log in, drop that role and run again.
+- `scripts/app-database.sh` accepted a query parameter that replaces the host, port, user or database of a URL, such as `&host=`. It refuses those now. Other parameters, such as `connection_limit`, still pass.
+- `scripts/pin-slipway.sh` read the wrong repo when `GIT_DIR` was set, as in a git hook.
 - `scripts/app-database.sh` keeps the passwords out of the here-document, which bash can write to a temp file.
-- The rollback workflow accepted a redirect on `/up`. It needs a 200 now. Its live check stops after five minutes even when every request hangs.
-- The backup image workflow took the image digest from a read of the tag after the push. The digest comes from the push now, and the registry must agree.
+- The rollback workflow accepted a redirect on `/up`. It needs a 200 now. Its live check stops after five minutes even when every request hangs, and a transfer that fails after the headers no longer counts.
+- The backup image workflow took the image digest from a read of the tag after the push. The digest is the one of the local image now, and the registry must agree.
 - `tests/pin-slipway.sh` and `tests/backup-restore.sh` run on macOS.
 
 ### Added

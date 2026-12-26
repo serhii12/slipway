@@ -21,6 +21,11 @@ set -euo pipefail
 
 usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
+# A git hook exports GIT_DIR and its like. They win over git -C, so the
+# default-branch check below would read the caller's repo, not the Slipway one.
+# shellcheck disable=SC2046 # one variable name per word
+unset $(git rev-parse --local-env-vars)
+
 write=false
 check_image=true
 allow_unmerged=false

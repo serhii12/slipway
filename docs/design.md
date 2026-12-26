@@ -185,7 +185,7 @@ The platform service is a Kamal service with accessories only. It has no app rol
 |---|---|---|
 | database `<db>` | owned by `<db>_owner`, connection limit 30 | accept `PUBLIC` connections |
 | `<db>_owner` | own the schema, run migrations | log in to another database, bypass row-level security of tables that force it |
-| `<db>_app` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | create or alter a table, bypass row-level security, own anything, run one statement for more than 60 seconds, idle in a transaction for more than 5 minutes |
+| `<db>_app` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | create or alter a table, bypass row-level security, own anything |
 | `<db>_backup` | `SELECT` on every table and sequence, bypass row-level security for `pg_dump` [68] | write a row, read `pg_authid`, reach another database |
 | group role `<db>` | nothing. It cannot log in, and its members neither inherit nor set it | |
 
@@ -202,7 +202,7 @@ Two rules keep an app in its own database. Each one alone is enough.
 
 Slipway runs `scripts/app-database.sh` from a machine on the tailnet, under `infisical run` for the app's project. The script reads the three URLs of the app, checks them, and sends idempotent SQL to `docker exec -u postgres platform-db psql`. A second run changes only the passwords, the two timeouts and the connection limit, so the same command rotates the passwords.
 
-Every app shares one Postgres, so a stuck query or a forgotten transaction of one app holds locks and connections that the others need. The script sets `statement_timeout` and `idle_in_transaction_session_timeout` on `<db>_app`. The flags `--statement-timeout` and `--idle-in-transaction-timeout` change them, and `0` turns one off. The owner and backup roles have no timeout, because a migration or a `pg_dump` can run for a long time.
+Every app shares one Postgres, so a stuck query or a forgotten transaction of one app holds locks and connections that the others need. The script sets `statement_timeout` and `idle_in_transaction_session_timeout` on `<db>_app`. The flags `--statement-timeout` and `--idle-in-transaction-timeout` change them, and `0` turns one off. They are defaults of the role, 60 seconds and 5 minutes. A session can set its own, so they guard against a mistake and not against a hostile app. The owner and backup roles have no timeout, because a migration or a `pg_dump` can run for a long time.
 
 We compared three ways.
 

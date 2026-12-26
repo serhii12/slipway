@@ -82,7 +82,7 @@ accessories:
         #   Drizzle: MIGRATIONS_SCHEMA drizzle, __drizzle_migrations, created_at
         # They read max(column) over every row. Two cases give a wrong answer:
         #   Some tools keep a row for a failed or rolled-back migration: Prisma,
-        #   goose, and golang-migrate while its row is dirty. That row counts too.
+        #   and golang-migrate while its row is dirty. That row counts too.
         #   A text column sorts as text, so "9" is above "10". Names that start
         #   with a timestamp or a zero-padded number of one length sort right.
         # Pick a column that reflects applied migrations only. If the table has

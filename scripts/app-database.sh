@@ -90,6 +90,21 @@ parse() {
   local user="${BASH_REMATCH[2]}" pass="${BASH_REMATCH[3]}" hp="${BASH_REMATCH[4]}${BASH_REMATCH[5]:-:5432}" dbname="${BASH_REMATCH[6]}" query="${BASH_REMATCH[7]}"
   [ "$user" = "$role" ] || die "$name logs in as $user. It must log in as $role."
   [ "$dbname" = "$db" ] || die "$name names the database $dbname. It must name $db."
+  # libpq lets a query parameter replace the host, the port, the user and the
+  # database of the URL. It decodes %XX in a name too. The checks above would
+  # then prove nothing about where the app connects.
+  local params=() param key sslmodes=0
+  IFS='&' read -r -a params <<<"$query"
+  for param in ${params[@]+"${params[@]}"}; do
+    key="${param%%=*}"
+    [[ "$param" == *=* && "$key" =~ ^[a-z_]+$ ]] || die "$name has a query parameter whose name is not lowercase letters and underscores."
+    case "$key" in
+      host|hostaddr|port|user|dbname|password|passfile|service|servicefile|requiressl)
+        die "$name sets $key in its query. That replaces a part of the URL that this script checks." ;;
+      sslmode) sslmodes=$((sslmodes + 1)) ;;
+    esac
+  done
+  [ "$sslmodes" -le 1 ] || die "$name sets sslmode more than once."
   [[ "&$query&" =~ \&sslmode=(require|verify-ca|verify-full)\& ]] || die "$name has no sslmode=require. The server refuses connections without TLS."
   [ "${#pass}" -ge 24 ] || die "The password in $name is shorter than 24 characters."
   if [ -z "$host_port" ]; then
@@ -126,15 +141,21 @@ SET client_min_messages = warning;
 \set db_limit $db_limit
 
 -- The name rule above came later than some apps. An ALTER ROLE below could
--- take the login away from another app, so stop before the first change.
+-- take the login away from another app or change its password, so stop
+-- before the first change. An earlier version let the group of shop-app
+-- become a login role, so a login role with members or with a database of
+-- its own name is a group too.
 DO \$guard\$
 DECLARE taken text;
 BEGIN
-  SELECT string_agg(rolname, ', ') INTO taken FROM pg_roles
-    WHERE (rolname = '$db' AND rolcanlogin)
-       OR (rolname IN ('${db}_owner', '${db}_app', '${db}_backup') AND NOT rolcanlogin);
+  SELECT string_agg(r.rolname, ', ') INTO taken FROM pg_roles r
+    WHERE (r.rolname = '$db' AND r.rolcanlogin)
+       OR (r.rolname IN ('${db}_owner', '${db}_app', '${db}_backup')
+           AND (NOT r.rolcanlogin
+                OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid = r.oid)
+                OR EXISTS (SELECT 1 FROM pg_database d WHERE d.datname = r.rolname)));
   IF taken IS NOT NULL THEN
-    RAISE EXCEPTION 'The role % exists with another purpose. $db must be a role that cannot log in, and ${db}_owner, ${db}_app and ${db}_backup must be roles that can. Another app may own it. Nothing was changed.', taken;
+    RAISE EXCEPTION 'The role % exists with another purpose. $db must be a role that cannot log in. ${db}_owner, ${db}_app and ${db}_backup must be roles that can, with no members and no database of their own name. Another app may own it. If an interrupted run of an older version of this script left it, drop it and run again. Nothing was changed.', taken;
   END IF;
 END
 \$guard\$;

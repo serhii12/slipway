@@ -82,6 +82,18 @@ refused "must name the same server" shop DATABASE_URL="$(url shop_app "$APP_PW" 
 accepted shop DATABASE_URL="$(url shop_app "$APP_PW" platform-db shop)"
 pass "refuses URLs that name different servers. A missing port means 5432"
 
+# libpq takes these from the query, over the part of the URL that the script checks.
+good="$(url shop_app "$APP_PW" platform-db:5432 shop)"
+for extra in host=other-db hostaddr=10.0.0.9 port=6543 user=postgres dbname=other password=x service=other; do
+  refused "in its query" shop DATABASE_URL="$good&$extra"
+done
+refused "name is not lowercase letters" shop DATABASE_URL="$good&%68ost=other-db"
+refused "name is not lowercase letters" shop DATABASE_URL="$good&host"
+refused "sslmode more than once" shop DATABASE_URL="$good&sslmode=disable"
+refused "has no sslmode=require" shop DATABASE_URL="${good%\?*}?sslmode=disable"
+accepted shop DATABASE_URL="$good&connection_limit=5&schema=public"
+pass "refuses a query parameter that replaces the host, port, user, database or sslmode"
+
 for bad in 60 1d -1 1.5s 60S 99999999s "1s'; DROP ROLE x; --"; do
   refused "--statement-timeout must be" shop -- --statement-timeout "$bad"
   refused "--idle-in-transaction-timeout must be" shop -- --idle-in-transaction-timeout "$bad"
