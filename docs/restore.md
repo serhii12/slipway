@@ -80,10 +80,10 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
 8. Compare the receipts. The receipt was taken in the same snapshot as the dump, so they must match exactly.
 
    ```sh
-   diff expected.txt restored.txt && echo "receipt matches"
+   grep '^migration=.' expected.txt && diff expected.txt restored.txt && echo "receipt matches"
    ```
 
-   If they differ, or if the `migration=` line is empty, stop. Drop `${DB}_restore`, pick another dump and go back to step 4.
+   If you do not see "receipt matches", stop. Two empty files are no match: then a command in step 6 or 7 failed. Drop `${DB}_restore`, pick another dump and go back to step 4.
 
 9. From the app repo, show the maintenance page and stop the app.
 

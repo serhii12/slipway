@@ -263,6 +263,7 @@ These items need a live run on a throwaway server.
 - The default-branch check of `scripts/pin-slipway.sh` against GitHub. The tests use local repos.
 - The 60-second `statement_timeout` under a real app. A request that needs a longer query fails until you raise the flag.
 - A self-hosted Infisical with `tailscale serve`, the Infisical action and OIDC auth over the tailnet.
+- A restore of a self-hosted Infisical onto a new server, with Kamal, R2 and `tailscale serve`.
 - The infra plan identity with the `auth_keys` scope and `tag:ci-infra-plan`, for a self-hosted Infisical.
 - The plan guard on a plan of real infrastructure, and its checkout through `job.workflow_*` in the infra workflow. The tests use small plan documents and mock providers.
 - The four server inputs, the failed apply after the merge, and the job summary of a named run, and the warning and job summary on a pull request.
