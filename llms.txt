@@ -29,7 +29,7 @@
 - [pin-slipway.sh](scripts/pin-slipway.sh): pins a caller repo to one Slipway commit
 - [rollback-guard.sh](scripts/rollback-guard.sh): refuses a rollback across a migration that can break the old code
 - [plan-guard.sh](scripts/plan-guard.sh): refuses a plan that harms a server without a named manual run, or that deletes a backup or weakens its lock
-- [check-pins.sh](scripts/check-pins.sh): fails when two copies of a pin differ
+- [check-pins.sh](scripts/check-pins.sh): fails when two copies of the Postgres image, Syft, OpenTofu or an action pin differ
 - [app-database.sh](scripts/app-database.sh): makes one app's database and roles on the shared Postgres
 - [Kamal lockfile](kamal/Gemfile.lock): the Kamal version and its gems with checksums
 - [Templates](templates): files to copy into a service repo, or into an infra repo for the platform service and a self-hosted Infisical

@@ -22,7 +22,7 @@ Only the app's deploy identity can read this project.
 | `DATABASE_URL` | app owner | `<db>_app` on `platform-db`: rows of the app's own database only | 180 days after creation |
 | `MIGRATE_DATABASE_URL` | app owner | `<db>_owner` on `platform-db`: owns the app's database and schema. Only the pre-deploy hook reads it. | 180 days after creation |
 | `BACKUP_DATABASE_URL` | app owner | `<db>_backup` on `platform-db`: reads the app's own database only | 180 days after creation |
-| `CLOUDFLARE_ORIGIN_CERT`, `CLOUDFLARE_ORIGIN_KEY` | platform owner | TLS between Cloudflare and kamal-proxy for the zone | 30 days before the certificate expires |
+| `CLOUDFLARE_ORIGIN_CERT`, `CLOUDFLARE_ORIGIN_KEY` | platform owner | TLS between Cloudflare and kamal-proxy. One pair for every app of the zone, unless you made [one per app host](design.md#apps-on-one-zone-share-one-tls-key). | 30 days before the certificate expires |
 | `RCLONE_CONFIG_R2_ACCESS_KEY_ID`, `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` | platform owner | object read and write on the bucket `<prefix>-<app>` only | 90 days after creation |
 | `HC_PING_URL`, `HC_DRILL_URL` | app owner | one Healthchecks.io check each | only after a leak |
 

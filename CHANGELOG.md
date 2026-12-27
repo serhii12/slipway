@@ -35,6 +35,8 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 - The scratch Postgres of the drill has a cap of 512 MB and 1 CPU. Raise `scratch_memory` or `scratch_cpus` if a drill of a large database fails or is slow.
 - A drill waits up to 20 minutes for another drill on the same server, then it fails. Give each app its own hour in `restore-drill.yml`. The lock is a container with the name `slipway-drill-claim` on the server. Move every app on a server to this version, because a drill of an older pin takes no claim.
 - The rollback guard refuses more migrations: `SET NOT NULL`, a new `NOT NULL` column, a new constraint, a unique index, a `CHECK`, `REFERENCES`, `UNIQUE`, `PRIMARY KEY`, `EXCLUDE` or `GENERATED` on a new column, and the same helpers of Rails and Alembic. It allows them on a table that the same migration creates. It needs bash 4 or newer, and perl.
+- Existing setups: narrow the claim `job_workflow_ref` of each Infisical identity `<app>-deploy` to `deploy.yml` and `rollback.yml`, as in [README.md](README.md#adopt-slipway-in-a-new-service), step 10. The docs allowed every Slipway workflow before.
+- Existing setups: add the claim `job_workflow_ref` to the two Tailscale identities `infra-apply` and `infra-plan`, as in [README.md](README.md#set-up-the-platform-once), steps 16 and 17. The docs left it out before.
 - An app must not migrate at start on the server, because `<db>_app` has no DDL rights. See [README.md](README.md#adopt-slipway-in-a-new-service).
 - Apps that use node-postgres need `?uselibpqcompat=true&sslmode=require` in `DATABASE_URL` and `MIGRATE_DATABASE_URL`.
 
@@ -106,6 +108,14 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - [docs/restore.md](docs/restore.md) runs Kamal from the app repo again after `scripts/app-database.sh`, and has its own retry steps for a server that is gone.
 - [docs/design.md](docs/design.md#how-many-apps-fit-on-one-server) counts the monthly drill for each server size. With room for it, 1 app fits on a CPX22, 5 on a CPX32 and 14 on a CPX42.
 - The docs say that kamal-proxy accepts any 2xx on `/up`. The checks of Slipway still need a 200.
+- The docs list `INFISICAL_API_URL` as a seventh GitHub variable for a self-hosted Infisical, and say that the slug of an Infisical project does not have to equal the app name.
+- The docs name the limit of 20 free checks at Healthchecks.io, and say that a check made through its API alerts nobody by default.
+- The docs say that all apps on a zone share one origin TLS key, and name the option of one certificate per app host.
+- [docs/design.md](docs/design.md#how-many-apps-fit-on-one-server) counts the memory of a deploy. With the full number of apps, a deploy fits under the caps on a CPX22 only.
+- [docs/design.md](docs/design.md#what-a-passing-drill-proves) says what a passing drill proves, and why a green check and a red job can both be true.
+- The docs say that a private infra repo needs GitHub Pro, Team or Enterprise for the environment `infra-apply`.
+- [docs/self-hosted-infisical.md](docs/self-hosted-infisical.md) describes the pinned Infisical version, and says that its memory limits are below Infisical's guide.
+- The docs are exact about what `scripts/check-pins.sh` compares, which credentials exist before Kamal installs, and which secrets the job blanks.
 
 ### Added
 
