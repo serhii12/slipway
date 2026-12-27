@@ -148,6 +148,12 @@ matches "ALTER DOMAIN email ADD CHECK (VALUE <> 'x');"
 matches 'ALTER DOMAIN email SET NOT NULL;'
 # psql takes the rows of COPY as data, so a quote in one opens no string.
 matches "$(printf "COPY log FROM stdin;\nit's\n\\\\.\nALTER TABLE users ADD c int NOT NULL;\nINSERT INTO log VALUES ('x');")"
+# After a change of the search path, a bare name can be a table in any schema.
+matches "$(printf 'CREATE SCHEMA audit;\nSET search_path = audit, public;\nCREATE TABLE users(id int);\nALTER TABLE public.users ALTER c1 SET NOT NULL;')"
+matches "CREATE SCHEMA audit; SELECT set_config('search_path', 'audit', false); CREATE TABLE users(id int); ALTER TABLE public.users ALTER c1 SET NOT NULL;"
+matches "CREATE SCHEMA audit; SET LOCAL SCHEMA 'audit'; CREATE TABLE users(id int); CREATE UNIQUE INDEX u ON public.users (c1);"
+matches 'CREATE TABLE audit.users(id int); ALTER TABLE public.users ALTER c1 SET NOT NULL;'
+matches "$(printf 'connection.schema_search_path = "audit"\ncreate_table :users\nexecute "ALTER TABLE public.users ALTER c1 SET NOT NULL"')" db/migrations/0002_x.rb
 matches 'execute "ALTER TABLE users ALTER c1 SET NOT NULL"' db/migrations/0002_x.rb
 matches 'db.Exec("ALTER TABLE users ADD c int\nNOT NULL")' db/migrations/0002_x.go
 # A language that the guard does not know.
@@ -174,6 +180,8 @@ harmless 'CREATE TABLE tags(id int); ALTER TABLE tags ALTER COLUMN id SET NOT NU
 harmless "INSERT INTO log VALUES ('ALTER TABLE users ADD COLUMN c int NOT NULL');"
 harmless "CREATE TABLE \"a;b\" (id int); DO \$\$ BEGIN ALTER TABLE \"a;b\" ADD CONSTRAINT k CHECK (id > 0); EXCEPTION WHEN duplicate_object THEN null; END \$\$;"
 harmless '/* a /* b */ ALTER TABLE users ADD c int NOT NULL; */ SELECT 1;'
+harmless 'CREATE TABLE audit.users(id int); ALTER TABLE audit.users ALTER id SET NOT NULL;'
+harmless 'CREATE TABLE tags(id int); ALTER TABLE public.tags ALTER id SET NOT NULL;'
 # A known limit, allowed on purpose. Once tags holds a row of a user, the old
 # code can no longer delete that user. Roll forward, or drop the constraint by hand.
 harmless 'CREATE TABLE tags (user_id int REFERENCES users (id)); ALTER TABLE tags ADD FOREIGN KEY (user_id) REFERENCES users (id);'

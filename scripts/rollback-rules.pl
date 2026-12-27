@@ -24,7 +24,7 @@ my $text = do { local $/; <STDIN> } // '';
 my $is_sql = $file =~ /\.(?:sql|psql|pgsql|ddl)$/i;
 my $hash_comments = $file =~ /\.(?:rb|py|exs?|php)$/i;
 
-my (%new, @hits, @sql, @strings);
+my (%new, @hits, @sql, @strings, $path_changes);
 
 my $IDENT = qr/(?:"[^"]+"|`[^`]+`|[\w\$\x80-\xff]+)/;
 my $TABLE = qr/$IDENT(?:\s*\.\s*$IDENT)*/;
@@ -51,6 +51,15 @@ sub table {
   $name = join "\0", map { /^"(.*)"$/ ? unquoted($1) : /^`(.*)`$/ ? $1 : lc } split /\s*\.\s*/, $name;
   $name =~ s/^public\0//;
   return $name;
+}
+
+# After a change of the search path, a bare name can be a table in any schema.
+# SET SCHEMA is another way to write that. ALTER TABLE ... SET SCHEMA matches
+# too, which only refuses more.
+sub is_new {
+  my $name = shift;
+  $path_changes //= $text =~ /search_path/i || grep { /\bset\s+(?:local\s+|session\s+)?schema\b/i } @sql;
+  return !$path_changes && $new{$name};
 }
 
 # The statements of some SQL as [text, literals]. In the text, a literal is '',
@@ -216,7 +225,7 @@ while ($code =~ /\b((?:add|create|alter)_\w+)/g) {
   my $end = call_end($code, $args_from);
   my $args = substr $code, $args_from, $end - $args_from;
   my $table = call_table($name, $args);
-  if (defined $table && $new{$table}) {
+  if (defined $table && is_new($table)) {
     substr($code, $from, $end - $from) = ' ';
     pos($code) = $from;
     next;
@@ -233,7 +242,7 @@ hit($1) while $code =~ /(\bnull:\s*false\b|\bnullable\s*=\s*false\b)/gi;
 for my $statement (@sql) {
   if ($statement =~ /\bcreate\s+unique\s+index\b(.*)/is) {
     my $rest = $1;
-    my $known = $rest =~ /\bon\s+(?:only\s+)?($TABLE)/i && $new{table($1)};
+    my $known = $rest =~ /\bon\s+(?:only\s+)?($TABLE)/i && is_new(table($1));
     hit('CREATE UNIQUE INDEX') unless $known;
   }
   my ($before, @alters) = split /\balter\s+table\b/i, $statement;
@@ -241,7 +250,7 @@ for my $statement (@sql) {
   hit($&) if ($before // '') =~ /$TABLE_RULE|$SET_NOT_NULL|\badd\s+column\b.*?$INLINE/is;
   for my $rest (@alters) {
     if ($rest =~ s/^\s+(?:if\s+exists\s+)?(?:only\s+)?($TABLE)//i) {
-      next if $new{table($1)};
+      next if is_new(table($1));
     }
     hit($&) if $rest =~ /$TABLE_RULE|\badd\b.*?$INLINE/is;
     hit($&) if $rest =~ $SET_NOT_NULL;
