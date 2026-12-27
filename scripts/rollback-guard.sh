@@ -27,6 +27,12 @@ MARKER="${MARKER:--- contract:}"
 LIVE_MIGRATION="${LIVE_MIGRATION:-}"
 CONFIRM_UNAPPLIED="${CONFIRM_UNAPPLIED:-false}"
 
+RULES="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/rollback-rules.pl"
+if ! command -v perl >/dev/null || ! [ -f "$RULES" ]; then
+  echo "rollback-guard: needs perl and rollback-rules.pl next to this script." >&2
+  exit 2
+fi
+
 refuse() { echo "::error::Rollback refused. $*" >&2; exit 1; }
 
 [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]] || refuse "sha must be a full 40-character commit SHA."
@@ -47,8 +53,8 @@ case "$abs" in "$root"/?*) path="${abs#"$root"/}" ;; *) refuse "$APP_DIR/$MIGRAT
 
 # Case-insensitive, on the whole file joined to one line, so a statement
 # split over lines still matches. Comments can match too. That only refuses more.
-# [^;]* keeps a pattern inside one SQL statement. A bare NOT NULL is not here,
-# because it is in almost every CREATE TABLE, and a new table breaks no old code.
+# These remove or reshape something, so they count on every table. A new rule
+# counts on an existing table only, and rollback-rules.pl looks for those.
 patterns=(
   '\bdrop\b'
   '\brename\b'
@@ -57,13 +63,6 @@ patterns=(
   '\b(drop|remove|rename|change)_[a-z_]+'
   '\btype_\s*='
   '\bset\s+not\s+null\b'
-  '\badd\s+(constraint|check|foreign\s+key|unique|primary\s+key|exclude)\b'
-  '\bcreate\s+unique\s+index\b'
-  '\b(add\s+column|alter\s+table\b[^;]*\badd)\b[^;]*\bnot\s+null\b'
-  '\b(add|create)_(check_constraint|foreign_key|unique_constraint)\b'
-  '\badd_(column|reference|belongs_to)\b[^;]*\bnull:\s*false\b'
-  '\bunique\s*(:|=>|=)\s*true\b'
-  '\bnullable\s*=\s*false\b'
 )
 
 # The leading number of the file name, or of its folder (Prisma). Tools such
@@ -90,7 +89,7 @@ declare -A seen=()
 applied=() unknown=() unapplied=()
 
 check_blob() { # check_blob BLOB FILE COMMIT
-  local blob="$1" file="$2" commit="$3" text hits="" id p
+  local blob="$1" file="$2" commit="$3" text rules hits="" id p
   # Per file, not per content: two migrations can hold the same text, and
   # one of them may have run while the other did not.
   [ -n "${seen[$blob:$file]:-}" ] && return 0
@@ -101,8 +100,11 @@ check_blob() { # check_blob BLOB FILE COMMIT
   for p in "${patterns[@]}"; do
     hits+="$(grep -Eio -- "$p" <<<"$text" | head -n 3 | tr '\n' ' ' || true)"
   done
+  rules="$(git cat-file -p "$blob" | perl "$RULES" "$file")" \
+    || refuse "Cannot search $file at ${commit:0:12} for new rules."
+  hits+="$(head -n 3 <<<"$rules" | tr '\n' ' ')"
   if grep -qiF -- "$MARKER" <<<"$text"; then hits+="[$MARKER] "; fi
-  [ -n "$hits" ] || return 0
+  [ -n "${hits// /}" ] || return 0
   local entry="$file at ${commit:0:12}: ${hits% }"
   id="$(migration_id "$file")"
   if [ -z "$id" ] || [ -z "$live_id" ]; then

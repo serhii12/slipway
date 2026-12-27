@@ -1,0 +1,208 @@
+#!/usr/bin/env perl
+# Usage: rollback-rules.pl FILE <migration
+#
+# Part of rollback-guard.sh. Prints each operation of a migration that adds a
+# rule to a table that already exists, such as NOT NULL, a constraint or a
+# unique index. The old code does not know the rule, so its writes can fail.
+# A table that the same migration creates is new to the old code, so rules on
+# it are harmless.
+#
+# This is a text search, not a parser. Where it cannot tell which table an
+# operation changes, it reports the operation.
+use strict;
+use warnings;
+
+my $file = shift // die "usage: rollback-rules.pl FILE\n";
+my $text = do { local $/; <STDIN> } // '';
+my $is_code = $file =~ /\.(?:rb|py|js|mjs|cjs|ts|go|exs?|php|java|kt)$/i;
+my $hash_comments = $file =~ /\.(?:rb|py|exs?|php)$/i;
+
+my (%new, @hits, @sql, @nested, @strings);
+
+my $IDENT = qr/(?:"[^"]+"|`[^`]+`|\w+)/;
+my $TABLE = qr/$IDENT(?:\s*\.\s*$IDENT)*/;
+# Every rule that Postgres accepts inline on a new column.
+my $INLINE = qr/\b(?:not\s+null|check|references|unique|primary\s+key|exclude|generated)\b/i;
+my $TABLE_RULE = qr/\badd\s+(?:constraint|check|foreign\s+key|unique|primary\s+key|exclude)\b/i;
+
+sub hit { my $h = join ' ', @_; $h =~ s/\s+/ /g; push @hits, substr $h, 0, 160 }
+
+# Postgres folds a bare name to lowercase. The schema stays in the name, because
+# audit.users and users are two tables.
+sub table {
+  my $name = shift;
+  $name =~ s/\s*\.\s*/./g;
+  $name = join '.', map { /^["`](.*)["`]$/ ? $1 : lc } split /\./, $name;
+  $name =~ s/^public\.//;
+  return $name;
+}
+
+# Comments and string literals go, because a table name in one must not make an
+# existing table look new. A literal that holds SQL, as in EXECUTE '...', is
+# searched on its own. The body of $$...$$ stays, because it is SQL.
+sub clean_sql {
+  my $s = shift;
+  my $out = '';
+  while ($s =~ /\G(?:
+      (?<comment>--[^\n]*|\/\*.*?\*\/)
+    | (?<text>\b[eE]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*')
+    | (?<dollar>\$\w*\$)
+    | (?<quoted>"[^"]*")
+    | (?<other>.)
+  )/gsx) {
+    if (defined $+{text}) {
+      my $inner = $+{text};
+      $out .= "''";
+      if ($inner =~ /\b(?:alter|create)\b/i) {
+        $inner =~ s/^[eE]?'//; $inner =~ s/'$//; $inner =~ s/''/'/g;
+        push @nested, clean_sql($inner);
+      }
+    } elsif (defined $+{quoted} || defined $+{other}) {
+      $out .= $+{quoted} // $+{other};
+    } else {
+      $out .= ' ';
+    }
+  }
+  return $out;
+}
+
+# Strings become a token, so that a bracket or a word in one never counts as
+# code. Two literals side by side are one string, as in Python and Ruby.
+sub clean_code {
+  my $s = shift;
+  my ($out, $joins) = ('', 0);
+  while ($s =~ /\G(?:
+      (?<heredoc><<[~-]?(?<q>["'`]?)(?<tag>[A-Za-z_]\w*)\k<q>(?<rest>[^\n]*)\n(?<body>.*?)\n[ \t]*\k<tag>\b)
+    | (?<triple>"""(?<t1>.*?)"""|'''(?<t2>.*?)''')
+    | (?<text>"(?<s1>(?:[^"\\]|\\.)*)"|'(?<s2>(?:[^'\\\n]|\\.)*)'|`(?<s3>[^`]*)`)
+    | (?<comment>\/\*.*?\*\/|\/\/[^\n]*|\#[^\n]*)
+    | (?<other>.)
+  )/gsx) {
+    my %m = %+;
+    if (defined $m{comment}) {
+      # In JavaScript a hash starts no comment, and in Ruby two slashes do not.
+      my $keep = $m{comment} =~ /^#/ ? !$hash_comments : $hash_comments;
+      $out .= $keep ? $m{comment} : ' ';
+    } elsif (defined $m{other}) {
+      $out .= $m{other};
+    } else {
+      my ($value) = grep { defined } @m{qw(body t1 t2 s1 s2 s3)};
+      if ($out =~ /\x01(\d+)\x01\s*(?:\\\s*|\+\s*)?$/) {
+        $strings[$1] .= $value;
+      } else {
+        push @strings, $value;
+        $out .= "\x01$#strings\x01";
+      }
+      $out .= $m{rest} . "\n" if defined $m{heredoc};
+    }
+  }
+  return $out;
+}
+
+# The end of the call that starts at $from: the line end outside all brackets.
+# A line that ends in a comma or a backslash goes on. A bracket that never
+# closes takes the rest of the file.
+sub call_end {
+  my ($s, $from) = @_;
+  my ($depth, $last) = (0, '');
+  for (my $i = $from; $i < length $s; $i++) {
+    my $c = substr $s, $i, 1;
+    if ($c =~ /[(\[{]/) { $depth++ }
+    elsif ($c =~ /[)\]}]/) { return $i if --$depth < 0 }
+    elsif ($depth == 0 && ($c eq ';' || ($c eq "\n" && $last !~ /[,\\]/))) { return $i }
+    $last = $c if $c =~ /\S/;
+  }
+  return length $s;
+}
+
+# The table of a call: the first argument, or the second where Alembic takes a
+# constraint or index name first. Undefined when it is not a plain name.
+sub call_table {
+  my ($name, $args) = @_;
+  return undef if $args =~ /\bschema\s*[=:]/;
+  $args =~ s/\bop\.f\(\s*(\x01\d+\x01)\s*\)/$1/g;
+  my $value = qr/(?:\x01(\d+)\x01|:(\w+))/;
+  my $named_first = $name =~ /^create_(?!table)/i;
+  return undef unless $named_first
+    ? $args =~ /^\s*\(?\s*(?:None|\x01\d+\x01)\s*,\s*$value/
+    : $args =~ /^\s*\(?\s*$value/;
+  return defined $1 ? $strings[$1] : $2;
+}
+
+my $code = '';
+if ($is_code) {
+  $code = clean_code($text);
+  push @sql, clean_sql($_) for @strings;
+  push @sql, $code;
+} else {
+  push @sql, clean_sql($text);
+}
+
+# IF NOT EXISTS proves nothing about the table, so it stays an existing one. A
+# literal inside SQL can be plain data, so it makes no table new. The bracket
+# keeps out prose, such as a docstring that says "create table users".
+for my $s (@sql) {
+  $new{table($1)} = 1 while $s =~ /\bcreate\s+(?:unlogged\s+)?table\s+(?!if\s+not\b)($TABLE)\s*\(/gi;
+}
+push @sql, @nested;
+
+# Take out what creates a table, with its block, and remember its name.
+while ($code =~ /\b(?:create_table|create_join_table|create\s+table\b|CreateModel)/g) {
+  my ($from, $args_from) = ($-[0], $+[0]);
+  my $end = call_end($code, $args_from);
+  my $args = substr $code, $args_from, $end - $args_from;
+  my $name = substr($code, $from, 12) eq 'create_table' ? call_table('create_table', $args) : undef;
+  $new{$name} = 1 if defined $name && $args !~ /\b(?:if_not_exists|force)\b/;
+  if ($args =~ /\bdo\b\s*(?:\|[^|]*\|)?\s*$/) {
+    my $line = rindex($code, "\n", $from) + 1;
+    my ($indent) = substr($code, $line) =~ /^([ \t]*)/;
+    # Without the matching end, the block stays in and can only refuse more.
+    $end = $end + $+[0] if substr($code, $end) =~ /\n$indent(?=end\b)/;
+  }
+  substr($code, $from, $end - $from) = ' ';
+  pos($code) = $from;
+}
+
+my $RULE_CALL = qr/\b(?:add|create)_(?:check_constraint|foreign_key|unique_constraint|primary_key|exclude_constraint|exclusion_constraint)\b/;
+while ($code =~ /\b((?:add|create|alter)_\w+)/g) {
+  my ($from, $args_from, $name) = ($-[0], $+[0], $1);
+  my $end = call_end($code, $args_from);
+  my $args = substr $code, $args_from, $end - $args_from;
+  my $table = call_table($name, $args);
+  if (defined $table && $new{$table}) {
+    substr($code, $from, $end - $from) = ' ';
+    pos($code) = $from;
+    next;
+  }
+  hit($name) if $name =~ /^$RULE_CALL$/;
+  hit($name) if $name eq 'add_timestamps' && $args !~ /\bnull:\s*true\b/;
+  hit($name, $1) if $name =~ /^add_/
+    && $args =~ /(\bforeign_key:\s*(?!false\b|nil\b)|\b(?:ForeignKey|CheckConstraint|Computed|Identity)\s*\(|:virtual\b|:primary_key\b)/;
+}
+# What is left changes an existing table, whatever the call is named.
+hit($1) while $code =~ /(\b(?:unique|primary_key)\s*(?::|=>|=)\s*(?!false\b|nil\b|None\b)\S+)/gi;
+hit($1) while $code =~ /(\bnull:\s*false\b|\bnullable\s*=\s*false\b)/gi;
+
+for my $s (@sql) {
+  for my $statement (split /;/, $s) {
+    if ($statement =~ /\bcreate\s+unique\s+index\b(.*)/is) {
+      my $rest = $1;
+      my $known = $rest =~ /\bon\s+(?:only\s+)?($TABLE)/i && $new{table($1)};
+      hit('CREATE UNIQUE INDEX') unless $known;
+    }
+    my ($before, @alters) = split /\balter\s+table\b/i, $statement;
+    hit($&) if ($before // '') =~ $TABLE_RULE;
+    for my $alter (@alters) {
+      my $rest = $alter;
+      if ($rest =~ s/^\s+(?:if\s+exists\s+)?(?:only\s+)?($TABLE)//i) {
+        next if $new{table($1)};
+      }
+      # A quoted name such as "check" is no rule.
+      $rest =~ s/"[^"]*"/x/g;
+      if ($rest =~ $TABLE_RULE) { hit($&) }
+      elsif ($rest =~ /\badd\b.*?($INLINE)/is) { hit($&) }
+    }
+  }
+}
+
+print "$_\n" for @hits;

@@ -98,6 +98,51 @@ matches 'add_index :users, :c1, unique: true' db/migrations/0002_x.rb
 matches 'op.create_index("users_c1", "users", ["c1"], unique=True)' db/migrations/0002_x.py
 matches 'op.create_foreign_key("fk", "users", "teams", ["c1"], ["id"])' db/migrations/0002_x.py
 matches 'op.alter_column("users", "c1", nullable=False)' db/migrations/0002_x.py
+# Postgres checks each of these on an insert that leaves the new column out.
+matches 'ALTER TABLE users ADD COLUMN c7 int CHECK (id > 0);'
+matches 'ALTER TABLE users ADD COLUMN account int DEFAULT 0 REFERENCES accounts(id);'
+# shellcheck disable=SC2016 # $$ is a Postgres quote
+matches 'ALTER TABLE ONLY public.users ADD COLUMN IF NOT EXISTS c7 text DEFAULT $$x$$ UNIQUE;'
+matches 'ALTER TABLE "users" ADD COLUMN c7 bigserial PRIMARY KEY;'
+matches 'ALTER TABLE users ADD COLUMN c7 int4range DEFAULT int4range(0, 9), ADD EXCLUDE USING gist (c7 WITH &&);'
+matches 'ALTER TABLE users ADD COLUMN c7 int GENERATED ALWAYS AS (1 / id) STORED;'
+matches "DO \$\$ BEGIN EXECUTE 'ALTER TABLE users ADD COLUMN c7 int CHECK (id > 0)'; END \$\$;"
+matches 'execute "ALTER TABLE users ADD COLUMN c7 int CHECK (id > 0)"' db/migrations/0002_x.rb
+matches "$(printf 'execute <<~SQL\n  ALTER TABLE users\n    ADD COLUMN c7 int UNIQUE\nSQL')" db/migrations/0002_x.rb
+matches "$(printf 'op.execute("ALTER TABLE users "\n           "ADD COLUMN c7 int CHECK (id > 0)")')" db/migrations/0002_x.py
+matches 'op.create_primary_key("pk", "users", ["c1"])' db/migrations/0002_x.py
+matches 'op.create_exclude_constraint("ex", "users", ("c1", "="))' db/migrations/0002_x.py
+matches 'op.add_column("users", sa.Column("c7", sa.Integer(), sa.ForeignKey("teams.id"), server_default="0"))' db/migrations/0002_x.py
+matches 'op.add_column("users", sa.Column("c7", sa.String(), server_default="("), nullable=False)' db/migrations/0002_x.py
+matches "$(printf 'add_column :users, :c7, :string,\n  null: false')" db/migrations/0002_x.rb
+matches 'add_reference :users, :team, foreign_key: true, default: 0' db/migrations/0002_x.rb
+matches 'add_timestamps :users' db/migrations/0002_x.rb
+# A name in a comment, in a string or in another schema does not make users new.
+matches "$(printf -- '-- CREATE TABLE users (id int);\nALTER TABLE users ADD COLUMN c7 int CHECK (id > 0);')"
+matches "INSERT INTO log VALUES ('create table users (id int)'); ALTER TABLE users ADD COLUMN c7 int UNIQUE;"
+matches "$(printf '\"\"\"create table users\"\"\"\nop.create_unique_constraint(\"u\", \"users\", [\"c1\"])')" db/migrations/0002_x.py
+matches 'CREATE TABLE audit.users (id int); CREATE UNIQUE INDEX u ON users (c1);'
+matches 'CREATE TABLE IF NOT EXISTS users (id int); CREATE UNIQUE INDEX u ON users (c1);'
+matches "$(printf 'create_table :tags do |t|\n  t.string :name, null: false\nend\nadd_column :users, :c7, :string, null: false')" db/migrations/0002_x.rb
+matches "$(printf 'op.create_table("tags", sa.Column("id", sa.Integer(), nullable=False))\nop.add_column("users", sa.Column("c7", sa.Integer(), nullable=False))')" db/migrations/0002_x.py
+matches 'op.create_table("tags", sa.Column("id", sa.Integer()), schema="x"); op.create_unique_constraint("u", "tags", ["id"])' db/migrations/0002_x.py
+
+# harmless TEXT [FILE]: a new migration with TEXT alone must pass.
+harmless() {
+  NAME="$1"
+  repo harmless; add "${2:-db/migrations/0002_x.sql}" "$1"; commit x
+  allowed env
+  pass "allows $NAME"
+}
+harmless 'op.create_table("other", sa.Column("id", sa.Integer(), nullable=False), sa.Column("n", sa.String(), unique=True), sa.PrimaryKeyConstraint("id"))' db/migrations/0002_x.py
+harmless "$(printf 'op.create_table("tags", sa.Column("id", sa.Integer(), sa.ForeignKey("a.id"), nullable=False))\nop.create_index(op.f("ix"), "tags", ["id"], unique=True)\nop.create_foreign_key(None, "tags", "users", ["id"], ["id"])')" db/migrations/0002_x.py
+harmless "$(printf 'add_column :users, :c7, :string\ncreate_table :tags do |t|\n  t.string :name, null: false, index: { unique: true }\n  t.timestamps\nend\nadd_index :tags, :name, unique: true\nadd_foreign_key :tags, :users')" db/migrations/0002_x.rb
+harmless 'add_column :users, :c7, :string, null: true # not null: false' db/migrations/0002_x.rb
+harmless 'add_index :users, :c1, unique: false' db/migrations/0002_x.rb
+harmless 'op.add_column("users", sa.Column("c7", sa.Integer(), nullable=True))' db/migrations/0002_x.py
+harmless "$(printf 'execute "ALTER TABLE users ADD COLUMN c7 text"\ncreate_table(:tags) { |t| t.references :user, null: false }')" db/migrations/0002_x.rb
+harmless "$(printf 'CREATE TABLE \"Tags\" (id bigint NOT NULL);\nCREATE UNIQUE INDEX t ON \"Tags\" (id);\nALTER TABLE \"Tags\" ADD CONSTRAINT f FOREIGN KEY (id) REFERENCES users (id);')"
+harmless "ALTER TABLE users ADD COLUMN \"check\" text DEFAULT 'not null';"
 
 NAME="a new table with NOT NULL columns, next to a nullable new column"
 repo create; add db/migrations/0002_teams.sql "$(printf -- '-- Add the teams table\nCREATE TABLE teams (\n  id bigint NOT NULL,\n  name text NOT NULL\n);')"; commit create
