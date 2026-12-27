@@ -17,7 +17,7 @@ Report each item as pass, fail or unknown, with the file and line or the command
 5. The backup accessory image is `ghcr.io/<owner>/slipway-backup:<40-hex SHA>`. No `<sha>` placeholder is left. `R2_BUCKET` names this app's own bucket. `MIGRATIONS_TABLE` and `MIGRATIONS_COLUMN` match the app's migration tool. Its `DATABASE_URL` comes from `BACKUP_DATABASE_URL`. No `db` accessory is left: the database is on the server's shared Postgres.
 6. `.kamal/hooks/pre-deploy` is executable, and its `migrate_command` has no `<...>` placeholder.
 7. `.kamal/secrets` holds only `NAME=$NAME` lines and no `SSH_PRIVATE_KEY`.
-8. The repo variables `TS_CLIENT_ID`, `TS_AUDIENCE`, `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT` exist. Evidence: `gh variable list`.
+8. The repo variables `TS_CLIENT_ID`, `TS_AUDIENCE`, `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT` exist. With a self-hosted Infisical, `INFISICAL_API_URL` exists too. Evidence: `gh variable list`.
 9. The repo has no Actions secrets for deploys. Evidence: the owner's word or the settings page. Otherwise report unknown.
 10. The Dockerfile accepts `ARG GIT_SHA` and the app serves `GET /up` and `GET /version.json`.
 11. `curl -fsS https://<host>/up` fails or answers. Record which. A new app has no answer yet, so its first deploy is a manual run with `first_deploy` set to `true` and `sha` set to a commit that passed `ci`. `deploy.yml` still has `first_deploy: ${{ inputs.first_deploy || false }}`.

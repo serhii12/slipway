@@ -105,7 +105,14 @@ Every Slipway rule uses the immutable form. A name can move to a new owner after
 
 GitHub documents the immutable form for branch subjects only [50]. Slipway assumes the same prefix for `pull_request` and `environment` subjects. That is in the list of items not yet verified.
 
-Each identity also pins the claim `job_workflow_ref`, which names the reusable workflow of the job [50]. Infisical matches claims with glob patterns [51], and the Tailscale provider has `custom_claim_rules` [57]. So a workflow that the service repo writes itself cannot use the app's identities. Only a Slipway reusable workflow can.
+Each identity also pins the claim `job_workflow_ref`, which names the reusable workflow of the job [50]. Infisical matches claims with glob patterns [51]. So a workflow that the service repo writes itself cannot use the app's identities. Only a Slipway reusable workflow can.
+
+- Infisical, deploy identity: `deploy.yml` and `rollback.yml` only. Infisical reads a claim value as a list with commas, and one match is enough [83]. The drill workflow cannot log in as this identity.
+- Infisical, drill identity: `restore-drill.yml` only.
+- Infisical and Tailscale, infra identities: `infra.yml` only. A person makes the two Tailscale ones, and the admin console takes the claim under custom claims [14].
+- Tailscale, app identity: any Slipway workflow, because the deploy, the rollback and the drill all join the tailnet with it. The tailnet module sets it with `custom_claim_rules` [57].
+
+The slug of an Infisical project does not have to equal the app name. The workflows pass `INFISICAL_PROJECT` and `INFISICAL_DRILL_PROJECT` to the Infisical action as they are. A new project without a chosen slug gets its name plus 4 random characters [84]. A slug that you choose needs at least 5 characters when you create the project [84]. So copy the slug from the project settings, and never assume that it is the app name.
 
 ### One repo per app
 
@@ -128,9 +135,9 @@ A workflow on `main` that can use the app's identity can still mint a reusable o
 
 ### Secrets reach only the step that needs them
 
-Kamal and its gems come from `kamal/Gemfile.lock`, which records a SHA-256 checksum for each gem [64]. The workflow installs them with the `frozen` setting, so Bundler installs the lockfile exactly or fails [64]. Bundler 4 rejects the old `--frozen` flag and points to this setting. The install runs before any secret exists.
+Kamal and its gems come from `kamal/Gemfile.lock`, which records a SHA-256 checksum for each gem [64]. The workflow installs them with the `frozen` setting, so Bundler installs the lockfile exactly or fails [64]. Bundler 4 rejects the old `--frozen` flag and points to this setting. The install runs before the app secrets arrive. It is not the first step with a credential. The deploy has logged in to GHCR with the job's `GITHUB_TOKEN` by then, and the rollback has joined the tailnet.
 
-The Infisical action can export to the job env only. Its file mode writes `KEY='value'` lines without escaping and does not mask the values in the log. So the workflow records the job env names before the secrets arrive. Right after Kamal, a step blanks every name that the action added. No later step or post step sees the secrets. The infra workflow does the same after the plan, the drift check or the apply.
+The Infisical action can export to the job env only. Its file mode writes `KEY='value'` lines without escaping and does not mask the values in the log. So the workflow records the job env names before the secrets arrive. Right after Kamal, a step blanks every name that the action added. No later step or post step sees them. A secret with the name of a variable that the job had before is not blanked, so do not give a secret such a name. The infra workflow does the same after the plan, the drift check or the apply.
 
 A reusable workflow can check out its own source with `job.workflow_repository` and `job.workflow_sha` [47]. Slipway checks out only `kamal/` and `scripts/` of the exact commit that runs. It does so after the build, so the app's build context never holds them.
 
@@ -140,7 +147,7 @@ A pull request job gets a subject that ends in `:pull_request` [50]. `tofu plan`
 
 - Plan and drift use the plan identities. They hold read-only provider tokens and an Object Read only token for the state bucket. They run with `-lock=false`, because they cannot write the lock file.
 - The plan identities trust any ref of the infra repo, after the repo ID. They can read state, and the state passphrase decrypts it. State holds the server auth keys, which are single-use and dead after one hour, and the origin pull key when it is set.
-- Apply runs only on `main`, after a push or a manual run. It runs in the GitHub environment `infra-apply`. The environment admits `main` only, and it can require a reviewer [63]. Its job has the subject `...:environment:infra-apply` [50], which is the only subject that the apply identities trust.
+- Apply runs only on `main`, after a push or a manual run. It runs in the GitHub environment `infra-apply`. The environment admits `main` only, and it can require a reviewer. In a private repo, the branch rule needs GitHub Pro, Team or Enterprise, and a required reviewer needs Enterprise [63]. Its job has the subject `...:environment:infra-apply` [50], which is the only subject that the apply identities trust.
 
 ## A destructive plan needs a named run
 
@@ -209,6 +216,12 @@ So `/up` is a readiness check. It returns 200 only after the schema is current a
 Kamal 2.13.0 requires kamal-proxy 0.10.5 and refuses accessory ports without a bind address [20]. Slipway publishes no accessory port. Run `kamal proxy reboot` once per server after the upgrade.
 
 Automatic Let's Encrypt in Kamal works for one server only [17]. Slipway serves a Cloudflare Origin CA certificate instead, and the zone runs in Full (strict) mode, which checks it [21].
+
+### Apps on one zone share one TLS key
+
+The platform setup makes one certificate for the zone and copies its key into the Infisical project of every app. This is a limit. A leak from one app exposes the origin TLS of all of them, and a new key means a change in every app.
+
+The other option is one certificate per app host. Cloudflare lets you list the host names of a certificate, and it adds the zone apex and a first-level wildcard by default [88]. Leave only the host of the app in the list. Each app already reads its own `CLOUDFLARE_ORIGIN_CERT` and `CLOUDFLARE_ORIGIN_KEY`, so no file changes. The cost is one more certificate per app to make and to track. Cloudflare sends no notice before an Origin CA certificate expires [88]. This does not separate two apps on one server, because the CI of each app is root there.
 
 ## A deploy is done when the public URL shows the new SHA
 
@@ -307,6 +320,21 @@ Smaller servers hold fewer apps. Change the Postgres settings in `platform/confi
 
 These counts leave no room for the monthly drill. With room for it, the counts are 1, 5 and 14. See [The drill copy is isolated](#the-drill-copy-is-isolated).
 
+They leave out a deploy too. A deploy needs 512 MiB more for a short time, twice in a row:
+
+1. The pre-deploy hook runs the migration in a container of its own with a cap of 512 MiB. The old app container still runs.
+2. The migration container ends. Then the new app container, 512 MiB, runs next to the old one until the old one has drained and stopped.
+
+| Server | Free with the apps in the table | Free with one app less |
+|---|---|---|
+| CPX22 | 512 MiB | 1,152 MiB |
+| CPX32 | 256 MiB | 896 MiB |
+| CPX42 | 128 MiB | 768 MiB |
+
+So with the full count, one deploy fits on a CPX22 only. With one app less, one deploy fits on all three. A deploy during a drill needs 512 + 528 = 1,040 MiB, which fits on the CPX22 only. Two apps that deploy at once need 1,024 MiB, and nothing stops them, because each repo has its own concurrency group. If you raise `memory` or `migrate_memory`, count the higher one.
+
+These numbers are caps, not measured use. Above the RAM, a deploy can still pass. But then the kernel can kill a container when enough of them come near their caps at once. We did not measure this on a real server.
+
 ### What it costs
 
 Prices were checked on 20 December 2026, before VAT.
@@ -314,6 +342,10 @@ Prices were checked on 20 December 2026, before VAT.
 - Hetzner listed every CX and CAX type as not available, CX33 and CX43 included [71]. The CPX22 costs EUR 19.49 a month in NBG1 and EUR 16.49 in HEL1 [72]. The CPX42 costs EUR 69.49 in NBG1 and EUR 58.99 in HEL1 [72]. A public IPv4 address adds EUR 0.50 a month, and backups add 20% of the server price [72]. At 15 apps on a CPX42 in HEL1, the server costs about EUR 3.93 per app.
 - R2 Standard storage is free for the first 10 GB-month each month. After that it costs $0.0185 per GB-month for pay-as-you-go subscriptions that start on or after 1 January 2027. Subscriptions that started earlier keep $0.015 until 15 March 2027, then move to $0.0185 [73].
 - Infisical Free has 5 identities, and human users count [53]. Slipway needs 2 for the infra repo and 2 per app, so Free holds you and one app. Pro bills every identity at $20 a month on annual billing, or $23 on monthly billing [53]. Run a self-hosted Infisical before the second app: [self-hosted-infisical.md](self-hosted-infisical.md).
+
+- Healthchecks.io is free for 20 checks per account [85][86]. Each app needs 2. The platform needs 1 for drift, if you use it, and 2 for a self-hosted Infisical. So 8 apps use 2 x 8 + 3 = 19 checks, and app 9 would need 21. Without the drift check, 9 apps use all 20. Then you have two options. The Business plan has 100 checks for $20 a month, or $16 on annual billing [85]. Or host Healthchecks yourself, because its code is open source [87]. Do not split the checks over several free accounts. Healthchecks.io calls that abuse [85].
+
+A Healthchecks.io check alerts only through its integrations. The API assigns none by default [86]. A check without one turns red and tells nobody. If you create checks through the API, set `channels` to `*` or to the integrations that you want.
 
 ## Schema changes ship in two releases
 
@@ -342,7 +374,7 @@ In January 2017, GitLab lost production data, and then found that its backups ha
 
 1. The backup image is built from the same Postgres image as the database. It logs in as the app's `<db>_backup` role, which can only read, and only in the app's own database.
 2. Each run pings Healthchecks.io at start and at success. A missed ping raises an alert, even when mail is broken [27].
-3. A monthly drill restores the newest dump into a throwaway Postgres with `pg_restore --exit-on-error` [28] and compares it with the receipt taken at backup time. The throwaway Postgres is never `platform-db`, so a drill cannot touch the live data of any app. The drill and the restore runbook use the same flag, and neither uses `--single-transaction`. A single-transaction restore holds a lock on every table and index until it commits. In our test at the default lock table size, it restored none of 3,000 tables, and `--exit-on-error` restored all of them. Both restore into a new database, so a restore that stops leaves nothing to clean up but that database.
+3. A monthly drill restores the newest dump into a throwaway Postgres with `pg_restore --exit-on-error` [28] and compares it with the receipt taken at backup time. The throwaway Postgres is never `platform-db`, so a drill cannot touch the live data of any app. The drill and [restore.md](restore.md) use the same flag, and neither uses `--single-transaction`. Only the [empty-server restore of Infisical](self-hosted-infisical.md#restore-infisical-on-an-empty-server) still does. A single-transaction restore holds a lock on every table and index until it commits. In our test at the default lock table size, it restored none of 3,000 tables, and `--exit-on-error` restored all of them. Both restore into a new database, so a restore that stops leaves nothing to clean up but that database.
 
 Dumps are encrypted with age to a public key [29]. The private key lives in Infisical and reaches the drill on stdin only. R2 has no object versioning [30], so a bucket lock blocks delete and overwrite. The lock lasts at least 35 days, so every dump outlives the next monthly drill. A lock wins over lifecycle rules, so the 42-day expiry never removes a locked dump [31].
 
@@ -358,6 +390,33 @@ A drill that passes on weak evidence is worse than no drill. So the drill fails 
 - A receipt with an empty migration. An empty migrations table proves nothing about the schema.
 
 A key holder can still upload a well-formed dump with a current name. The drill then proves that dump. Per-app buckets and tokens limit this to the app whose key leaked.
+
+### What a passing drill proves
+
+It proves these facts about the newest dump:
+
+- R2 stored it within the age limit of the drill, and the age key in Infisical decrypts it. The limit is 26 hours unless the caller sets `max_dump_age_hours`.
+- `pg_restore` puts it into an empty Postgres without an error.
+- The highest value of the migrations column and the row count of each table match the receipt. For some tools the highest value is not the newest migration. `templates/service/config/deploy.yml` says for which.
+
+It does not prove these:
+
+- That the real restore works in every step. The drill restores as the superuser `postgres` with `--no-owner --no-privileges`. [restore.md](restore.md) restores with `--no-owner --role=<db>_owner` and keeps the grants of the dump. So a statement that only a superuser may run, or a grant to a role that does not exist, passes the drill and can stop the real restore.
+- That the values in the rows are right. The receipt holds counts, not contents.
+- That an older dump restores, or that the app runs on the restored database.
+
+The real restore goes into a new database first, so such an error stops it before the live database changes. To test that path, do steps 1 to 8 of [restore.md](restore.md#procedure). Step 5 must create the `_restore` database in that test. If Postgres says that it exists already, stop. It can be the live database of another app, because `shop-restore` is a valid app name and its database is `shop_restore`. At the end, ask the owner, then drop only the database that step 5 of this test created.
+
+### A green check and a red job can both be true
+
+The drill pings Healthchecks.io as soon as the receipt matches. The workflow removes the scratch Postgres after that. If the cleanup fails, the check is green and the job is red.
+
+A check stays green from its last ping until the next one is late. So green alone says nothing about this run. A drill that fails before its ping leaves the check green from the run before.
+
+- For the backup, trust this run only: the time of the last ping in Healthchecks.io is the time of this job, and the job log has the line `Drill passed for <app>/<key>`. Then the newest dump restored and matched.
+- Trust the red job for the server: a copy of production can still be there. Read the log and remove what it names. The next drill of the app tries again.
+
+A drill counts as done only when the job is green too. Healthchecks.io does not alert on a failed cleanup, so watch the failed runs in GitHub.
 
 ### The drill copy is isolated
 
@@ -375,7 +434,7 @@ The skills in `skills/` read and report. Each lists its tools in `allowed-tools`
 
 ## Pins have one source of truth
 
-Dependabot moves one copy of each pin, after a 7-day cooldown. Its Docker update ignores new Postgres majors, because pg_dump must match the database major. `scripts/check-pins.sh` fails CI when another copy of the Postgres digest, the Syft version or the OpenTofu version differs. It also fails when an action has no full SHA pin with a version comment. Two files that pin one action to different SHAs also fail it.
+Dependabot moves one copy of each pin, after a 7-day cooldown. Its Docker update ignores new Postgres majors, because Slipway keeps pg_dump on the major of the database. Postgres itself asks for less: pg_dump refuses a newer server, but it can dump an older one [65]. `scripts/check-pins.sh` fails CI when another copy of the Postgres digest, the Syft version or the OpenTofu version differs. It also fails when an action has no full SHA pin with a version comment. Two files that pin one action to different SHAs also fail it.
 
 The infra workflow runs `tofu init -lockfile=readonly` [79]. The infra repo commits `.terraform.lock.hcl`, and init fails when the file is missing or names another provider version. So a new provider reaches the write credentials only after a merge. A pull request can change the file too, but its plan holds read-only credentials.
 
@@ -467,3 +526,9 @@ The backup image ships the license text of age, rclone and supercronic in `/usr/
 80. Tailscale Docs, Update Tailscale. https://tailscale.com/kb/1067/update
 81. cloudflare/cloudflare provider v5.30.0, r2_bucket_lock and r2_bucket_lifecycle (create and update). https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/internal/services/r2_bucket_lock/resource.go and https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/internal/services/r2_bucket_lifecycle/resource.go
 82. basecamp/kamal-proxy v0.10.5, health check (any status from 200 to 299 passes). https://github.com/basecamp/kamal-proxy/blob/v0.10.5/internal/server/health_check.go
+83. Infisical v0.167.26, bound claims (a list with commas, glob match on each entry). https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/services/identity/identity-auth-policy-values.ts and https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/services/identity-oidc-auth/identity-oidc-auth-service.ts
+84. Infisical v0.167.26, project slugs (5 to 64 characters on create, or the name plus 4 random characters). https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/server/routes/v1/project-router.ts and https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/domains/platform/projects/ce/models/project.ts
+85. Healthchecks.io, Plans and pricing. https://healthchecks.io/pricing/ (read 27 December 2026)
+86. Healthchecks.io Docs, Management API v3 (check limit, `channels`). https://healthchecks.io/docs/api/ (read 27 December 2026)
+87. Healthchecks.io, Frequently asked questions (self-hosting). https://healthchecks.io/faq/ (read 27 December 2026)
+88. Cloudflare Docs, Cloudflare origin CA. https://developers.cloudflare.com/ssl/origin-configuration/origin-ca/ (read 27 December 2026)

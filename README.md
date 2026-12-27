@@ -153,7 +153,7 @@ The workflows of this repo run these tests on every pull request, except the las
 | `scripts/plan-guard.sh` | Refuses an infra plan that harms a server or a backup without a named manual run |
 | `scripts/pin-slipway.sh` | Pins a service repo or infra repo to one Slipway commit |
 | `scripts/rollback-guard.sh`, `scripts/rollback-rules.pl` | Refuses a rollback across a migration that can break the old code |
-| `scripts/check-pins.sh` | Fails when two copies of a pinned image, tool or action differ |
+| `scripts/check-pins.sh` | Fails when two copies of the Postgres image, Syft, OpenTofu or an action pin differ |
 | `scripts/refresh-cloudflare-ips.sh` | Refreshes the Cloudflare IP list for the firewall |
 | `skills/` | Read-only agent skills: preflight, diagnose, release-check, restore-drill, maintenance |
 | `docs/` | Design, restore, host replacement, retiring an app, secret rotation and self-hosted Infisical |
@@ -164,7 +164,7 @@ Each trust boundary has its own credentials. No service repo holds a credential 
 
 | Identity | Trusted for | Can read or do |
 |---|---|---|
-| `<app>` deploy, in Infisical | the app repo on `main`, in a Slipway workflow | Infisical project `<app>` only |
+| `<app>` deploy, in Infisical | the app repo on `main`, in `deploy.yml` or `rollback.yml` of Slipway | Infisical project `<app>` only |
 | `<app>` drill, in Infisical | the app repo on `main`, in `restore-drill.yml` | Infisical project `<app>-drill` only, which holds the app's age key |
 | `tag:ci-<app>`, in Tailscale | the app repo on `main`, in a Slipway workflow | Tailscale SSH as `deploy` on the app's own server only |
 | `<app>` R2 token | the app's backup accessory | objects in the bucket `<prefix>-<app>` only. It cannot change or remove the bucket lock. |
@@ -227,8 +227,8 @@ Slipway hardcodes no account. You set these values.
 | Limits of the drill's scratch Postgres | Inputs `scratch_memory`, default `512m`, and `scratch_cpus`, default `1`, of the drill workflow |
 | Migrations folder, rollback host | Inputs `migrations_dir` and `host` of the rollback workflow |
 | `TS_CLIENT_ID`, `TS_AUDIENCE` | GitHub variables in each service repo. The infra outputs `ts_client_ids` and `ts_audiences` give them per app. |
-| `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT` | GitHub variables in each service repo: the app's deploy identity and project |
-| `INFISICAL_DRILL_IDENTITY_ID`, `INFISICAL_DRILL_PROJECT` | GitHub variables in each service repo: the app's drill identity and project |
+| `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT` | GitHub variables in each service repo: the ID of the app's deploy identity and the slug of its project. The slug does not have to equal the app name. |
+| `INFISICAL_DRILL_IDENTITY_ID`, `INFISICAL_DRILL_PROJECT` | GitHub variables in each service repo: the ID of the app's drill identity and the slug of its project |
 | `INFISICAL_PLAN_IDENTITY_ID`, `INFISICAL_PLAN_PROJECT`, `INFISICAL_APPLY_IDENTITY_ID`, `INFISICAL_APPLY_PROJECT` | GitHub variables in the infra repo |
 | `TS_INFRA_PLAN_CLIENT_ID`, `TS_INFRA_PLAN_AUDIENCE`, `TS_INFRA_CLIENT_ID`, `TS_INFRA_AUDIENCE` | GitHub variables in the infra repo |
 | Servers, types, locations | `servers` in `terraform.tfvars` |
@@ -286,7 +286,7 @@ Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pi
 2. Create a Hetzner project for production only.
 3. Fork or create the Slipway repo as a public repo. Service repos check out its Kamal lockfile with their own token, and servers pull its backup image without a login.
 4. Run the `backup-image` workflow on `main` of the Slipway repo. GHCR makes a new package private, and the repo's visibility does not carry over. Open the package `<slipway repo>-backup`, then set its visibility to Public.
-5. Create a private infra repo. In its settings, create the environment `infra-apply`. Set its deployment branches to `main` only.
+5. Create a private infra repo. In its settings, create the environment `infra-apply`. Set its deployment branches to `main` only. In a private repo, this needs GitHub Pro, Team or Enterprise. GitHub Free has no environments there.
 6. Read the IDs of the infra repo as in [Find the OIDC subject of a repo](#find-the-oidc-subject-of-a-repo).
 7. In the backup account, create an R2 bucket for OpenTofu state. Create two R2 API tokens for that bucket only: one with Object Read & Write, one with Object Read only.
 8. Create the provider tokens for apply:
@@ -299,16 +299,16 @@ Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pi
 11. Create the project `slipway-infra-plan` with the environment `prod`. At `/`, add the read-only tokens with the same names, the same `TF_VAR_state_passphrase`, and `GITHUB_READ_TOKEN`. To hear about drift, create a daily check in Healthchecks.io and add its ping URL as `HC_DRIFT_URL`.
 12. Create the Infisical machine identity `infra-apply` with OIDC auth. Set the discovery URL and the issuer to `https://token.actions.githubusercontent.com`. Set the subject to the infra apply subject and the audience to `https://github.com/OWNER`. Add the claim `job_workflow_ref` with the value `OWNER/slipway/.github/workflows/infra.yml@*`. Add it to the project `slipway-infra-apply` with the role Viewer, and to no other project.
 13. Create the identity `infra-plan` in the same way, with the infra plan subject. Add it to the project `slipway-infra-plan` with the role Viewer, and to no other project.
-14. In the infra repo, set the variables `INFISICAL_APPLY_IDENTITY_ID`, `INFISICAL_APPLY_PROJECT`, `INFISICAL_PLAN_IDENTITY_ID` and `INFISICAL_PLAN_PROJECT`.
+14. In the infra repo, set the variables `INFISICAL_APPLY_IDENTITY_ID`, `INFISICAL_APPLY_PROJECT`, `INFISICAL_PLAN_IDENTITY_ID` and `INFISICAL_PLAN_PROJECT`. The two `PROJECT` variables take the project slugs, not the names. Copy each slug from the project's **Settings** > **General**.
 15. In the Tailscale policy file, add `"tag:slipway-infra": ["autogroup:admin"]` to `tagOwners`. The infra identity carries this tag, and it owns the server and CI tags.
-16. In Tailscale, create the federated identity `infra-apply` for the issuer `https://token.actions.githubusercontent.com`. Set the infra apply subject. Give it the scopes `policy_file`, `auth_keys` and `federated_keys`, and the tag `tag:slipway-infra`. Put its client ID and audience in the infra repo variables `TS_INFRA_CLIENT_ID` and `TS_INFRA_AUDIENCE`.
-17. Create the federated identity `infra-plan` with the infra plan subject and the scope `all:read`. Put its client ID and audience in `TS_INFRA_PLAN_CLIENT_ID` and `TS_INFRA_PLAN_AUDIENCE`.
+16. In Tailscale, create the federated identity `infra-apply` for the issuer `https://token.actions.githubusercontent.com`. Set the infra apply subject. Under **Custom claims**, add `job_workflow_ref` with the value `OWNER/slipway/.github/workflows/infra.yml@*`. Give it the scopes `policy_file`, `auth_keys` and `federated_keys`, and the tag `tag:slipway-infra`. Put its client ID and audience in the infra repo variables `TS_INFRA_CLIENT_ID` and `TS_INFRA_AUDIENCE`.
+17. Create the federated identity `infra-plan` with the infra plan subject, the same custom claim and the scope `all:read`. Put its client ID and audience in `TS_INFRA_PLAN_CLIENT_ID` and `TS_INFRA_PLAN_AUDIENCE`.
 18. Copy `infra/envs/prod/`, `templates/infra-repo/.github/` and `scripts/refresh-cloudflare-ips.sh` into the infra repo. Commit `infra/envs/prod/.terraform.lock.hcl` with them. The workflow never changes that file, and it stops when the file is missing. After you change a provider version, run `tofu init -upgrade -backend=false`, then `tofu providers lock -platform=linux_amd64`, and commit the file.
 19. In the copied `main.tf`, change each module `source = "../../modules/<name>"` to `source = "git::https://github.com/<owner>/slipway.git//infra/modules/<name>?ref=<full-sha>"`.
 20. Copy `backend.hcl.example`, `terraform.tfvars.example` and `apps.auto.tfvars.json.example` to the same names without `.example`. Fill in every `<...>` value.
 21. In the infra repo, run `scripts/pin-slipway.sh --write <tag or SHA>` from a Slipway checkout. Pass the infra repo folder as the last argument.
 22. For the first apply only, set `overwrite_existing_tailnet_policy = true`. Merge to `main`. The infra workflow applies. Set it back to `false`.
-23. In Cloudflare, create an Origin CA certificate for your zone. Keep the certificate and key for each app's Infisical project.
+23. In Cloudflare, create an Origin CA certificate for your zone. Keep the certificate and key for each app's Infisical project. All apps on the zone then share one TLS key. To avoid that, make one certificate per app host instead. See [docs/design.md](docs/design.md#apps-on-one-zone-share-one-tls-key).
 24. In Infisical, create the project `slipway-platform` with the environment `prod`. At `/`, add `POSTGRES_PASSWORD` (`openssl rand -hex 32`), `OTEL_BACKEND_USER` and `OTEL_BACKEND_TOKEN`. Add no machine identity to it. Only people read it.
 25. Copy `templates/platform/` into the infra repo as `platform/`. Replace `<owner>`. Set `OTEL_BACKEND_ENDPOINT`. For each server, copy `config/deploy.prod-1.yml` to `config/deploy.<server>.yml` and set the host. If the server has less than 16 GB of memory, change the Postgres settings and limits as the table in [docs/design.md](docs/design.md#how-many-apps-fit-on-one-server) shows.
 26. For each server, from `platform/` on a machine on the tailnet, boot the shared Postgres and the collector:
@@ -338,7 +338,7 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
 5. Add the app to `apps.auto.tfvars.json` in the infra repo, with its `repo` value. Merge. The infra workflow creates the DNS record, the bucket `<prefix>-<app>` with its lock, the tag `tag:ci-<app>` and the app's Tailscale identity. The job summary of the apply shows the app's `TS_CLIENT_ID`, `TS_AUDIENCE` and `R2_BUCKET`.
 6. In the backup account, create an R2 API token with Object Read & Write for the bucket `<prefix>-<app>` only.
 7. Create an age key pair for this app only: `age-keygen -o <app>-backup.txt`. The public key goes into `AGE_RECIPIENT` in `config/deploy.yml`.
-8. In Infisical, create the project `<app>` with the environment `prod`. At `/`, add `CLOUDFLARE_ORIGIN_CERT`, `CLOUDFLARE_ORIGIN_KEY`, `RCLONE_CONFIG_R2_ACCESS_KEY_ID`, `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` (the token of step 6), `HC_PING_URL` and `HC_DRILL_URL`. Add the three database URLs, each with its own `openssl rand -hex 32` password. `<db>` is the app name with dashes changed to underscores.
+8. In Infisical, create the project `<app>` with the environment `prod`. At `/`, add `CLOUDFLARE_ORIGIN_CERT`, `CLOUDFLARE_ORIGIN_KEY`, `RCLONE_CONFIG_R2_ACCESS_KEY_ID`, `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` (the token of step 6), `HC_PING_URL` and `HC_DRILL_URL`. Add the three database URLs, each with its own `openssl rand -hex 32` password. `<db>` is the app name with dashes changed to underscores. The slug of the project is not its name. Infisical adds 4 random characters to the name, unless you choose the slug yourself. Copy the slug from the project's **Settings** > **General** for step 13. If you create the project through the API, a slug of your own needs at least 5 characters. So `api` is too short there, and `api-prod` works. The app name stays `api` everywhere else.
 
    | Secret | Value |
    |---|---|
@@ -349,10 +349,10 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
    If the app uses node-postgres (`pg`), end `DATABASE_URL` and `MIGRATE_DATABASE_URL` with `?uselibpqcompat=true&sslmode=require`. Without the first parameter, node-postgres checks the certificate and fails with `self-signed certificate`. CI does not show this fault, because the smoke test uses `sslmode=disable`. Leave `BACKUP_DATABASE_URL` as it is. `pg_dump` refuses that parameter.
 
 9. Create the project `<app>-drill` with the environment `prod`. At `/`, add `AGE_IDENTITY`, the secret key line of step 7. Delete `<app>-backup.txt`.
-10. Create the machine identity `<app>-deploy` with OIDC auth, as in platform step 12. Set the subject to `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main` and the claim `job_workflow_ref` to `OWNER/slipway/.github/workflows/*@*`. Add it to the project `<app>` with the role Viewer, and to no other project.
+10. Create the machine identity `<app>-deploy` with OIDC auth, as in platform step 12. Set the subject to `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main` and the claim `job_workflow_ref` to `OWNER/slipway/.github/workflows/deploy.yml@*, OWNER/slipway/.github/workflows/rollback.yml@*`. The comma separates two allowed values. Only these two workflows use this identity. Add it to the project `<app>` with the role Viewer, and to no other project.
 11. Create the identity `<app>-drill` with the same subject and the claim `job_workflow_ref` set to `OWNER/slipway/.github/workflows/restore-drill.yml@*`. Add it to the project `<app>-drill` with the role Viewer, and to no other project.
-12. In Healthchecks.io, create two checks: a daily backup check and a monthly drill check. Put their ping URLs in step 8.
-13. In the service repo, set the GitHub variables `TS_CLIENT_ID` and `TS_AUDIENCE` (from step 5), `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT`. Add no Actions secrets.
+12. In Healthchecks.io, create two checks: a daily backup check and a monthly drill check. Put their ping URLs in step 8. Check that each one has an integration that alerts you. A check made through the API has none unless you set `channels`. The free plan holds 20 checks, which is enough for 8 apps next to a self-hosted Infisical and the drift check. See [What it costs](docs/design.md#what-it-costs).
+13. In the service repo, set the GitHub variables `TS_CLIENT_ID` and `TS_AUDIENCE` (from step 5), `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT`. The two `PROJECT` variables take the slugs of steps 8 and 9. With a self-hosted Infisical, also set a seventh, `INFISICAL_API_URL`, to `https://<server>.<tailnet>.ts.net`. Without it, the workflows ask Infisical Cloud. Add no Actions secrets.
 14. From a Slipway checkout, run `scripts/pin-slipway.sh <tag or SHA> <service repo>`. Read the diff. A SHA must be a commit on the default branch of the Slipway repo. `--allow-unmerged` skips that check. Use it only for a commit that you reviewed.
 15. Run it again with `--write`.
 16. From a Slipway checkout, on a machine on the tailnet, make the app's database and roles on the server's shared Postgres. The script reads the three URLs and sends the SQL on stdin. It sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app` only. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. A second run changes only the passwords, the two timeouts and the connection limit. Pass the same flags on every run, because each run sets all three.
@@ -447,7 +447,7 @@ flowchart TD
 
 Built and tested with local stand-ins. Not yet run on real accounts.
 
-Limits: the drill never touches `platform-db`, and it proves the newest dump only. A restore loses every write after the dump, and visitors get a 503 from step 10 to step 13. Step 16 needs the OK of the owner too. This is the path for one damaged or missing database. A lost server has [its own path](docs/restore.md#if-the-whole-server-is-gone).
+Limits: the drill never touches `platform-db`, and it proves the newest dump only. It pings before the cleanup, so a green check and a red job can both be true. Then a copy of production can still be on the server. The backup is proven only if the last ping and the line `Drill passed` in the log are from this run, because a check stays green after an older ping. See [docs/design.md](docs/design.md#a-green-check-and-a-red-job-can-both-be-true). A restore loses every write after the dump, and visitors get a 503 from step 10 to step 13. Step 16 needs the OK of the owner too. This is the path for one damaged or missing database. A lost server has [its own path](docs/restore.md#if-the-whole-server-is-gone).
 
 </details>
 
@@ -459,7 +459,8 @@ Limits: the drill never touches `platform-db`, and it proves the newest dump onl
 - The server pulling from GHCR with the job's `GITHUB_TOKEN`.
 - Kamal over Tailscale SSH. Kamal 2.13.0 logged in with the `none` method to a local OpenSSH server, which is the method that Tailscale SSH uses. A real tailnet was not tested.
 - The immutable OIDC subjects for `pull_request` and `environment` jobs. GitHub documents only the branch form. Slipway assumes the same prefix.
-- The Infisical and Tailscale claim rules on `job_workflow_ref`.
+- The Infisical and Tailscale claim rules on `job_workflow_ref`. That includes the list of two workflows on `<app>-deploy` and the custom claim on the two Tailscale infra identities. We read the list rule in the Infisical source and ran its matcher on sample values.
+- An Infisical project whose slug differs from the app name.
 - The tailnet policy `tests` and `sshTests` blocks at plan time. The module tests check the policy with a mock provider only.
 - The infra plan with read-only tokens and `-lock=false` on the R2 state bucket.
 - Multi-line PEM values through `.kamal/secrets`.
@@ -472,11 +473,14 @@ Limits: the drill never touches `platform-db`, and it proves the newest dump onl
 - The deploy path on amd64. The local pass ran on arm64.
 - Syft reading a private GHCR image with the credentials from `docker login`.
 - The WAF and rate-limit rulesets on a real Free zone, where Cloudflare may already have a managed WAF ruleset.
+- One Origin CA certificate per app host.
+- An alert from Healthchecks.io that reaches a person.
 - Zone-level Authenticated Origin Pulls. No Slipway origin verifies the certificate yet.
 - `kamal accessory boot all -d <server>` for the platform service, which has accessories and no app role. `tests/e2e` booted it with Kamal 2.13.0 on a local machine. A live server is still untested.
 - The pre-deploy hook on a live server. `tests/e2e` ran it in a deploy with Kamal 2.13.0 on a local machine. The hook has since moved to `kamal config`, and that part ran with a stand-in for Docker only.
 - `samenet` in `pg_hba.conf` on the `kamal` network of a real server. The tests use a user-defined Docker network.
 - The migration container with `--memory` and `--tmpfs /tmp` on a real deploy. The cap is 512 MB by default.
+- The memory of a deploy next to the running apps, and next to a drill. [docs/design.md](docs/design.md#how-many-apps-fit-on-one-server) adds up the caps only.
 - The backup start delay on a real server. The tests fake `sleep`.
 - The default-branch check of `scripts/pin-slipway.sh` against GitHub. The tests use local repos.
 - The 60-second `statement_timeout` under a real app. A request that needs a longer query fails until you raise the flag.
