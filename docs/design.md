@@ -320,6 +320,21 @@ Smaller servers hold fewer apps. Change the Postgres settings in `platform/confi
 
 These counts leave no room for the monthly drill. With room for it, the counts are 1, 5 and 14. See [The drill copy is isolated](#the-drill-copy-is-isolated).
 
+They leave out a deploy too. A deploy needs 512 MiB more for a short time, twice in a row:
+
+1. The pre-deploy hook runs the migration in a container of its own with a cap of 512 MiB. The old app container still runs.
+2. The migration container ends. Then the new app container, 512 MiB, runs next to the old one until the old one has drained and stopped.
+
+| Server | Free with the apps in the table | Free with one app less |
+|---|---|---|
+| CPX22 | 512 MiB | 1,152 MiB |
+| CPX32 | 256 MiB | 896 MiB |
+| CPX42 | 128 MiB | 768 MiB |
+
+So with the full count, one deploy fits on a CPX22 only. With one app less, one deploy fits on all three. A deploy during a drill needs 512 + 528 = 1,040 MiB, which fits on the CPX22 only. Two apps that deploy at once need 1,024 MiB, and nothing stops them, because each repo has its own concurrency group. If you raise `memory` or `migrate_memory`, count the higher one.
+
+These numbers are caps, not measured use. Above the RAM, a deploy can still pass. But then the kernel can kill a container when enough of them come near their caps at once. We did not measure this on a real server.
+
 ### What it costs
 
 Prices were checked on 20 December 2026, before VAT.
@@ -375,6 +390,31 @@ A drill that passes on weak evidence is worse than no drill. So the drill fails 
 - A receipt with an empty migration. An empty migrations table proves nothing about the schema.
 
 A key holder can still upload a well-formed dump with a current name. The drill then proves that dump. Per-app buckets and tokens limit this to the app whose key leaked.
+
+### What a passing drill proves
+
+It proves these facts about the newest dump:
+
+- R2 stored it in the last 26 hours, and the age key in Infisical decrypts it.
+- `pg_restore` puts it into an empty Postgres without an error.
+- The newest migration and the row count of each table match the receipt.
+
+It does not prove these:
+
+- That the real restore works in every step. The drill restores as the superuser `postgres` with `--no-owner --no-privileges`. [restore.md](restore.md) restores with `--no-owner --role=<db>_owner` and keeps the grants of the dump. So a statement that only a superuser may run, or a grant to a role that does not exist, passes the drill and can stop the real restore.
+- That the values in the rows are right. The receipt holds counts, not contents.
+- That an older dump restores, or that the app runs on the restored database.
+
+The real restore goes into a new database first, so such an error stops it before the live database changes. To test that path, do steps 1 to 8 of [restore.md](restore.md#procedure), then drop the `_restore` database.
+
+### A green check and a red job can both be true
+
+The drill pings Healthchecks.io as soon as the receipt matches. The workflow removes the scratch Postgres after that. If the cleanup fails, the check is green and the job is red.
+
+- Trust the green check for the backup: the newest dump restored and matched.
+- Trust the red job for the server: a copy of production can still be there. Read the log and remove what it names. The next drill of the app tries again.
+
+A drill counts as done only when the job is green too. Healthchecks.io does not alert on a failed cleanup, so watch the failed runs in GitHub.
 
 ### The drill copy is isolated
 

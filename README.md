@@ -442,7 +442,7 @@ flowchart TD
 
 Built and tested with local stand-ins. Not yet run on real accounts.
 
-Limits: the drill never touches `platform-db`, and it proves the newest dump only. A restore loses every write after the dump, and visitors get a 503 from step 10 to step 13. Step 16 needs the OK of the owner too. This is the path for one damaged or missing database. A lost server has [its own path](docs/restore.md#if-the-whole-server-is-gone).
+Limits: the drill never touches `platform-db`, and it proves the newest dump only. It pings before the cleanup, so a green check and a red job can both be true. Then the backup is good, but a copy of production can still be on the server. See [docs/design.md](docs/design.md#what-a-passing-drill-proves). A restore loses every write after the dump, and visitors get a 503 from step 10 to step 13. Step 16 needs the OK of the owner too. This is the path for one damaged or missing database. A lost server has [its own path](docs/restore.md#if-the-whole-server-is-gone).
 
 </details>
 
@@ -475,6 +475,7 @@ Limits: the drill never touches `platform-db`, and it proves the newest dump onl
 - The pre-deploy hook on a live server. `tests/e2e` ran it in a deploy with Kamal 2.13.0 on a local machine. The hook has since moved to `kamal config`, and that part ran with a stand-in for Docker only.
 - `samenet` in `pg_hba.conf` on the `kamal` network of a real server. The tests use a user-defined Docker network.
 - The migration container with `--memory` and `--tmpfs /tmp` on a real deploy. The cap is 512 MB by default.
+- The memory of a deploy next to the running apps, and next to a drill. [docs/design.md](docs/design.md#how-many-apps-fit-on-one-server) adds up the caps only.
 - The backup start delay on a real server. The tests fake `sleep`.
 - The default-branch check of `scripts/pin-slipway.sh` against GitHub. The tests use local repos.
 - The 60-second `statement_timeout` under a real app. A request that needs a longer query fails until you raise the flag.
