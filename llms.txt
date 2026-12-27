@@ -26,6 +26,7 @@
 
 - [Backup image](images/backup/Dockerfile): pg_dump, age and rclone on the Postgres base image
 - [OpenTofu modules](infra/modules): Hetzner server, tailnet policy, Cloudflare DNS, TLS, WAF and rate limit, R2 backups, GitHub rules
+- [new-app.sh](scripts/new-app.sh): copies the service templates into a new app's repo, fills them in, pins them and prints the app's infra entry
 - [pin-slipway.sh](scripts/pin-slipway.sh): pins a caller repo to one Slipway commit
 - [rollback-guard.sh](scripts/rollback-guard.sh): refuses a rollback across a migration that can break the old code
 - [plan-guard.sh](scripts/plan-guard.sh): refuses a plan that harms a server without a named manual run, or that deletes a backup or weakens its lock
