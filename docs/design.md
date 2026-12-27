@@ -217,6 +217,12 @@ Kamal 2.13.0 requires kamal-proxy 0.10.5 and refuses accessory ports without a b
 
 Automatic Let's Encrypt in Kamal works for one server only [17]. Slipway serves a Cloudflare Origin CA certificate instead, and the zone runs in Full (strict) mode, which checks it [21].
 
+### Apps on one zone share one TLS key
+
+The platform setup makes one certificate for the zone and copies its key into the Infisical project of every app. This is a limit. A leak from one app exposes the origin TLS of all of them, and a new key means a change in every app.
+
+The other option is one certificate per app host. Cloudflare lets you list the host names of a certificate, and it adds the zone apex and a first-level wildcard by default [88]. Leave only the host of the app in the list. Each app already reads its own `CLOUDFLARE_ORIGIN_CERT` and `CLOUDFLARE_ORIGIN_KEY`, so no file changes. The cost is one more certificate per app to make and to track. Cloudflare sends no notice before an Origin CA certificate expires [88]. This does not separate two apps on one server, because the CI of each app is root there.
+
 ## A deploy is done when the public URL shows the new SHA
 
 Kamal's exit code proves that the server took the container. Visitors reach the app through Cloudflare, DNS and TLS, which Kamal never checks. The last step polls the public `/version.json` until it reports the new SHA, for up to five minutes. Both `/version.json` and `/up` must answer 200, because `curl -f` also accepts a redirect.
@@ -321,6 +327,10 @@ Prices were checked on 20 December 2026, before VAT.
 - Hetzner listed every CX and CAX type as not available, CX33 and CX43 included [71]. The CPX22 costs EUR 19.49 a month in NBG1 and EUR 16.49 in HEL1 [72]. The CPX42 costs EUR 69.49 in NBG1 and EUR 58.99 in HEL1 [72]. A public IPv4 address adds EUR 0.50 a month, and backups add 20% of the server price [72]. At 15 apps on a CPX42 in HEL1, the server costs about EUR 3.93 per app.
 - R2 Standard storage is free for the first 10 GB-month each month. After that it costs $0.0185 per GB-month for pay-as-you-go subscriptions that start on or after 1 January 2027. Subscriptions that started earlier keep $0.015 until 15 March 2027, then move to $0.0185 [73].
 - Infisical Free has 5 identities, and human users count [53]. Slipway needs 2 for the infra repo and 2 per app, so Free holds you and one app. Pro bills every identity at $20 a month on annual billing, or $23 on monthly billing [53]. Run a self-hosted Infisical before the second app: [self-hosted-infisical.md](self-hosted-infisical.md).
+
+- Healthchecks.io is free for 20 checks per account [85][86]. Each app needs 2. The platform needs 1 for drift, if you use it, and 2 for a self-hosted Infisical. So 8 apps use 2 x 8 + 3 = 19 checks, and app 9 would need 21. Without the drift check, 9 apps use all 20. Then you have two options. The Business plan has 100 checks for $20 a month, or $16 on annual billing [85]. Or host Healthchecks yourself, because its code is open source [87]. Do not split the checks over several free accounts. Healthchecks.io calls that abuse [85].
+
+A Healthchecks.io check alerts only through its integrations. The API assigns none by default [86]. A check without one turns red and tells nobody. If you create checks through the API, set `channels` to `*` or to the integrations that you want.
 
 ## Schema changes ship in two releases
 
@@ -476,3 +486,7 @@ The backup image ships the license text of age, rclone and supercronic in `/usr/
 82. basecamp/kamal-proxy v0.10.5, health check (any status from 200 to 299 passes). https://github.com/basecamp/kamal-proxy/blob/v0.10.5/internal/server/health_check.go
 83. Infisical v0.167.26, bound claims (a list with commas, glob match on each entry). https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/services/identity/identity-auth-policy-values.ts and https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/services/identity-oidc-auth/identity-oidc-auth-service.ts
 84. Infisical v0.167.26, project slugs (5 to 64 characters on create, or the name plus 4 random characters). https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/server/routes/v1/project-router.ts and https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/domains/platform/projects/ce/models/project.ts
+85. Healthchecks.io, Plans and pricing. https://healthchecks.io/pricing/ (read 27 December 2026)
+86. Healthchecks.io Docs, Management API v3 (check limit, `channels`). https://healthchecks.io/docs/api/ (read 27 December 2026)
+87. Healthchecks.io, Frequently asked questions (self-hosting). https://healthchecks.io/faq/ (read 27 December 2026)
+88. Cloudflare Docs, Cloudflare origin CA. https://developers.cloudflare.com/ssl/origin-configuration/origin-ca/ (read 27 December 2026)

@@ -109,6 +109,8 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - [docs/design.md](docs/design.md#how-many-apps-fit-on-one-server) counts the monthly drill for each server size. With room for it, 1 app fits on a CPX22, 5 on a CPX32 and 14 on a CPX42.
 - The docs say that kamal-proxy accepts any 2xx on `/up`. The checks of Slipway still need a 200.
 - The docs list `INFISICAL_API_URL` as a seventh GitHub variable for a self-hosted Infisical, and say that the slug of an Infisical project is not the app name.
+- The docs name the limit of 20 free checks at Healthchecks.io, and say that a check made through its API alerts nobody by default.
+- The docs say that all apps on a zone share one origin TLS key, and name the option of one certificate per app host.
 
 ### Added
 

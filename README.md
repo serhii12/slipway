@@ -305,7 +305,7 @@ Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pi
 20. Copy `backend.hcl.example`, `terraform.tfvars.example` and `apps.auto.tfvars.json.example` to the same names without `.example`. Fill in every `<...>` value.
 21. In the infra repo, run `scripts/pin-slipway.sh --write <tag or SHA>` from a Slipway checkout. Pass the infra repo folder as the last argument.
 22. For the first apply only, set `overwrite_existing_tailnet_policy = true`. Merge to `main`. The infra workflow applies. Set it back to `false`.
-23. In Cloudflare, create an Origin CA certificate for your zone. Keep the certificate and key for each app's Infisical project.
+23. In Cloudflare, create an Origin CA certificate for your zone. Keep the certificate and key for each app's Infisical project. All apps on the zone then share one TLS key. To avoid that, make one certificate per app host instead. See [docs/design.md](docs/design.md#apps-on-one-zone-share-one-tls-key).
 24. In Infisical, create the project `slipway-platform` with the environment `prod`. At `/`, add `POSTGRES_PASSWORD` (`openssl rand -hex 32`), `OTEL_BACKEND_USER` and `OTEL_BACKEND_TOKEN`. Add no machine identity to it. Only people read it.
 25. Copy `templates/platform/` into the infra repo as `platform/`. Replace `<owner>`. Set `OTEL_BACKEND_ENDPOINT`. For each server, copy `config/deploy.prod-1.yml` to `config/deploy.<server>.yml` and set the host. If the server has less than 16 GB of memory, change the Postgres settings and limits as the table in [docs/design.md](docs/design.md#how-many-apps-fit-on-one-server) shows.
 26. For each server, from `platform/` on a machine on the tailnet, boot the shared Postgres and the collector:
@@ -346,7 +346,7 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
 9. Create the project `<app>-drill` with the environment `prod`. At `/`, add `AGE_IDENTITY`, the secret key line of step 7. Delete `<app>-backup.txt`.
 10. Create the machine identity `<app>-deploy` with OIDC auth, as in platform step 12. Set the subject to `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main` and the claim `job_workflow_ref` to `OWNER/slipway/.github/workflows/deploy.yml@*, OWNER/slipway/.github/workflows/rollback.yml@*`. The comma separates two allowed values. Only these two workflows use this identity. Add it to the project `<app>` with the role Viewer, and to no other project.
 11. Create the identity `<app>-drill` with the same subject and the claim `job_workflow_ref` set to `OWNER/slipway/.github/workflows/restore-drill.yml@*`. Add it to the project `<app>-drill` with the role Viewer, and to no other project.
-12. In Healthchecks.io, create two checks: a daily backup check and a monthly drill check. Put their ping URLs in step 8.
+12. In Healthchecks.io, create two checks: a daily backup check and a monthly drill check. Put their ping URLs in step 8. Check that each one has an integration that alerts you. A check made through the API has none unless you set `channels`. The free plan holds 20 checks, which is enough for 8 apps next to a self-hosted Infisical and the drift check. See [What it costs](docs/design.md#what-it-costs).
 13. In the service repo, set the GitHub variables `TS_CLIENT_ID` and `TS_AUDIENCE` (from step 5), `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT`. The two `PROJECT` variables take the slugs of steps 8 and 9. With a self-hosted Infisical, also set a seventh, `INFISICAL_API_URL`, to `https://<server>.<tailnet>.ts.net`. Without it, the workflows ask Infisical Cloud. Add no Actions secrets.
 14. From a Slipway checkout, run `scripts/pin-slipway.sh <tag or SHA> <service repo>`. Read the diff. A SHA must be a commit on the default branch of the Slipway repo. `--allow-unmerged` skips that check. Use it only for a commit that you reviewed.
 15. Run it again with `--write`.
@@ -468,6 +468,8 @@ Limits: the drill never touches `platform-db`, and it proves the newest dump onl
 - The deploy path on amd64. The local pass ran on arm64.
 - Syft reading a private GHCR image with the credentials from `docker login`.
 - The WAF and rate-limit rulesets on a real Free zone, where Cloudflare may already have a managed WAF ruleset.
+- One Origin CA certificate per app host.
+- An alert from Healthchecks.io that reaches a person.
 - Zone-level Authenticated Origin Pulls. No Slipway origin verifies the certificate yet.
 - `kamal accessory boot all -d <server>` for the platform service, which has accessories and no app role. `tests/e2e` booted it with Kamal 2.13.0 on a local machine. A live server is still untested.
 - The pre-deploy hook on a live server. `tests/e2e` ran it in a deploy with Kamal 2.13.0 on a local machine. The hook has since moved to `kamal config`, and that part ran with a stand-in for Docker only.
