@@ -157,13 +157,19 @@ Do not use this for the server that runs the self-hosted Infisical. Step 4 cuts 
 
 WARNING: The failed run may have made the new server already. A second run with the same `replace_server` then deletes that new server and its disk.
 
-1. Run the `infra` workflow on `main` with `mode` set to `plan` and the same `replace_server`. Do not start an apply yet.
-2. Read the job summary.
-   - "creates the server. No server is deleted." The old server is gone and the new one is missing. Run the apply with the same `replace_server`. It makes a new key too, because the old one works only once.
-   - "deletes server ID ..." Compare the ID with the one that you wrote down. If it is the old server, the delete did not happen. Stop and ask the owner, then run the apply with the same `replace_server`. If it is any other ID, stop. The new server exists already.
-   - The plan fails. Read the refusal. For a tainted server, read [A tainted server](#a-tainted-server).
-3. If the new server exists already, run the workflow with `mode` set to `plan` and no server name. If it passes, run the apply with no server name. That finishes the rest and deletes no server. If it names `replace_server`, stop and ask the owner.
-4. Go on with step 6 of [Replace a server](#replace-a-server).
+1. Open the Hetzner console and look for `<server>`. Compare its ID with the one that you wrote down.
+2. Find your case.
+   - A server with a new ID exists. The failed run made the new server. Do not use `replace_server` again, and do not unlock the new server to get there. Go to step 4.
+   - The server with the old ID exists. The delete did not happen. Go to step 3.
+   - No server exists. The old server is gone and the new one is missing. Go to step 3.
+3. Run the `infra` workflow on `main` with `mode` set to `plan` and the same `replace_server`. Do not start an apply yet. Read the job summary.
+   - "creates the server. No server is deleted." Run the apply with the same `replace_server`. The plan also replaces the tailnet key, or creates it if the failed run deleted it. The old key works only once.
+   - "deletes server ID ..." with the old ID. Stop and ask the owner, then run the apply with the same `replace_server`.
+   - "deletes server ID ..." with any other ID. Stop. The new server exists already. Go to step 4.
+   - "the server is still locked". The new server exists already, and it is locked. Do not unlock it. Go to step 4.
+   - Any other refusal. Read it. For a tainted server, read [A tainted server](#a-tainted-server).
+4. Run the workflow with `mode` set to `plan` and no server name. If it passes, run the apply with no server name. That finishes the rest and deletes no server. If it names `replace_server`, stop and ask the owner.
+5. Go on with step 6 of [Replace a server](#replace-a-server).
 
 ### Two servers missing at once
 
@@ -247,10 +253,11 @@ The infra workflow reads its credentials from Infisical on this server. When the
 11. Wait for the server and check cloud-init, as in steps 7 and 8 of [Replace a server](#replace-a-server).
 12. Recover Infisical with [Restore Infisical on an empty server](self-hosted-infisical.md#restore-infisical-on-an-empty-server).
 13. If you unlocked the server by hand, undo your edit of `terraform.tfvars`. Run the `infra` workflow with `mode` set to `plan`. It must read its credentials. It may show only that the server gets locked, if you unlocked it by hand.
-14. Lock the new server.
-    - You unlocked it with a pull request: open a pull request that removes `delete_protection = false` and merge it.
-    - You unlocked it by hand: run the workflow with `mode` set to `apply` and no server name.
-    - Cases (b) and (c): if `main` has `delete_protection = false` for the server, remove it with a pull request. If not, the new server is locked already.
+14. Lock the new server. Go by what `main` says now, not by how you unlocked the server.
+    - `main` has `delete_protection = false` for the server: open a pull request that removes it and merge it. The apply of that push locks the server.
+    - `main` does not have it: run the workflow with `mode` set to `apply` and no server name. It locks the server if it is unlocked, and changes nothing if not.
+
+    Then check in the Hetzner console that delete and rebuild protection are both on.
 15. Delete `tfplan`, close the shell, and delete the Tailscale API key and every token that you made for this. Close the issue with the plan log.
 
 ## Resize a server
@@ -375,7 +382,7 @@ Only for a server that exists and is locked.
      -replace='module.server["<server>"].hcloud_server.this'
    ```
 
-2. Read the plan. It must replace one tailnet key, replace or create one server, and update the DNS records that point at the server, if it has any. If it changes anything else, stop.
+2. Read the plan. It must replace one tailnet key, or create it if a failed run deleted it. It must replace or create one server, and update the DNS records that point at the server, if it has any. If it changes anything else, stop.
 3. Run the guard.
 
    ```sh
@@ -393,12 +400,13 @@ Only for a server that exists and is locked.
    tofu apply tfplan
    ```
 
-If the apply fails, the shell closes. Do not apply again yet, because the new server can exist already. Start a new shell with the credentials. Do steps 1 to 4 again and compare the output of the guard:
+If the apply fails, the shell closes. Do not apply again yet, because the new server can exist already. Look for `<server>` in the Hetzner console and compare its ID with the one that you wrote down. Start a new shell with the credentials and run `set -eo pipefail`. Do steps 1 to 4 again and compare the output of the guard:
 
 - "creates the server. No server is deleted." The old server is gone and the new one is missing. Go on with step 5.
 - "deletes server ID ..." with the ID that you wrote down. The delete did not happen. Go on with step 5.
 - "deletes server ID ..." with any other ID, or in case (c). The new server exists already. Do not apply this plan. Do steps 2 to 5 of [Lock by hand](#lock-by-hand) with the `terraform.tfvars` that you have now. Here the plan may also update the DNS records. It must not replace or delete a server. If it does, or if the guard refuses it, stop and ask the owner.
-- "Plan refused". Stop and ask the owner.
+- "Plan refused", with "the server is still locked". The new server exists already, and it is locked. Do not unlock it, and do not apply this plan. Do steps 2 to 5 of [Lock by hand](#lock-by-hand), as in the case above.
+- Any other "Plan refused". Stop and ask the owner.
 
 ### Lock by hand
 

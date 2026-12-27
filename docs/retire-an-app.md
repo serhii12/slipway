@@ -115,7 +115,7 @@ The bucket still exists, so OpenTofu cannot create it. Import it first. The Clou
 
    Then compare the allowed actions in the repo settings with those of another service repo.
 
-7. From the app repo, on a machine on the tailnet, reboot the backup accessory. It reads the new token only on reboot. `kamal accessory boot` skips a container that exists, so it does not help here. If the server was replaced since the retirement, the app's database is gone. Then do README step 16 before this step, and restore the last dump after it, as in [restore.md](restore.md#if-the-whole-server-is-gone). Not run live.
+7. From the app repo, on a machine on the tailnet, reboot the backup accessory. It reads the new token only on reboot. `kamal accessory boot` skips a container that exists, so it does not help here. Kamal logs in to GHCR on the server first, so `gh` needs the `read:packages` scope, as in README step 17. If the server was replaced since the retirement, the app's database is gone. Then do README step 16 before this step, and restore the last dump after it, as in [restore.md](restore.md#if-the-whole-server-is-gone). Not run live.
 
    ```sh
    export KAMAL_REGISTRY_PASSWORD="$(gh auth token)"
@@ -129,6 +129,8 @@ The bucket still exists, so OpenTofu cannot create it. Import it first. The Clou
    ssh deploy@<server> docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh
    ssh deploy@<server> "docker exec <app>-backup sh -c 'rclone lsf --use-server-modtime --format tp --include \"*.dump.age\" \"r2:\$R2_BUCKET/<app>/\"'" | sort | tail -n 5
    ```
+
+   If no dump was left to restore, the database has no migrations table yet, and the backup fails. Then do this step after the first deploy, README step 18.
 
    The backup check in Healthchecks.io must show a ping from this run. If the run failed or the ping is missing, stop. The app has no working backup.
 

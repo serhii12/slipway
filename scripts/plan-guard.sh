@@ -158,7 +158,7 @@ rules='
         # hcloud renames a server in place. A named run finds a server by its
         # name, so the name must stay the one in the address.
         (select(.change.after.name != (name // .change.before.name))
-          | never("the server would no longer have the name in its address. Keep both the same.")),
+          | never(if name == null then "it renames the server in place. No input allows that." else "the server would no longer have the name in its address. Keep both the same." end)),
         if $w == [] then empty
         elif $w - protection == [] then
           first(wrong_server, (select(server($unlock) | not)
