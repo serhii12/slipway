@@ -208,7 +208,7 @@ harmless "SELECT 'ALTER TABLE users ADD COLUMN c int NOT NULL';"
 harmless "WITH batch(v) AS (VALUES ('ALTER TABLE users ADD c int NOT NULL')) INSERT INTO log SELECT v FROM batch;"
 harmless 'ALTER TABLE users ADD COLUMN generated boolean;'
 # A known limit, allowed on purpose. Once tags holds a row of a user, the old
-# code can no longer delete that user. Roll forward, or drop the constraint by hand.
+# code cannot delete that user or change its id, because the key has no action.
 harmless 'CREATE TABLE tags (user_id int REFERENCES users (id)); ALTER TABLE tags ADD FOREIGN KEY (user_id) REFERENCES users (id);'
 
 NAME="a new table with NOT NULL columns, next to a nullable new column"

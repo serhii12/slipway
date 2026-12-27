@@ -7,13 +7,17 @@
 # TARGET and HEAD can remove or reshape what the old code reads, or can add a
 # rule that rejects what the old code writes.
 #
-# It searches the text of each migration for known patterns. That is a
-# heuristic, not a proof. It refuses some safe migrations, and it can miss a
-# breaking one, for example in raw SQL that a program builds.
+# It is a best-effort reader of common migration forms, not a SQL parser. It can
+# miss a rule and it can refuse a harmless file. The owner decides.
 #
-# It allows a foreign key from a new table to an existing one. The old code then
-# cannot delete a parent row that got child rows while the new version ran. Roll
-# forward, or drop the constraint by hand.
+# Known limits:
+# - It does not read SQL that a program, a DO block or a function builds from
+#   parts, such as format() with the table and the rule as arguments.
+# - It does not see a column of a domain type that carries a rule.
+# - It allows a foreign key from a new table. Such a key can block a delete of the
+#   parent row or a change of the referenced key, depending on its actions.
+#   ON DELETE CASCADE deletes the child rows instead. Then roll forward, or drop
+#   the constraint by hand.
 #
 #   MIGRATIONS_DIR     the migrations folder, relative to APP_DIR.
 #   LIVE_MIGRATION     the newest migration that the live database applied.

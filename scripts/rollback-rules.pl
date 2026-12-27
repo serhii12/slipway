@@ -7,14 +7,19 @@
 # A table that the same migration creates is new to the old code, so rules on
 # it are harmless.
 #
-# It reads strings, quoted names and comments as Postgres does, and splits the
-# statements after that. The rest is a text search, not a parser. Where it
+# It is a best-effort reader of common migration forms, not a SQL parser. It can
+# miss a rule and it can refuse a harmless file. The owner decides. Where it
 # cannot tell which table an operation changes, it reports the operation.
 #
-# It allows a foreign key from a new table to an existing one, because most new
-# tables have one. Such a key can still break the old code: it cannot delete a
-# parent row that got child rows while the new version ran. Then roll forward,
-# or drop the constraint by hand.
+# Known limits:
+# - It does not read SQL that a DO block or a function builds from parts, such as
+#   format() with the table and the rule as arguments.
+# - It does not see a column of a domain type that carries a rule, such as
+#   CREATE DOMAIN nonempty AS text NOT NULL, then ADD c nonempty.
+# - It allows a foreign key from a new table, because most new tables have one.
+#   Such a key can block a delete of the parent row or a change of the referenced
+#   key, depending on its actions. ON DELETE CASCADE deletes the child rows
+#   instead. Then roll forward, or drop the constraint by hand.
 use strict;
 use warnings;
 
