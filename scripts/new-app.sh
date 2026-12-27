@@ -8,7 +8,9 @@
 # Does the file work for a new app: it copies templates/service/ into the
 # service repo, fills in the values, pins Slipway and prints the entry for
 # apps.auto.tfvars.json of the infra repo. It is a dry run unless you pass
-# --write. It reads no secret, and it changes nothing outside DIR.
+# --write. It reads no secret, and it changes nothing outside DIR. Run it on a
+# checkout that nothing else changes at the same moment. It looks for symlinks
+# before each write, and it cannot hold the folder still in between.
 #
 #   APP                   the Kamal service name
 #   --target              the top folder of a git checkout of the service repo
@@ -49,7 +51,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/app-name.sh
 . "$ROOT/scripts/app-name.sh"
 
-usage() { sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 die() { echo "new-app: $*" >&2; exit 1; }
 warn() { echo "Warning: $*" >&2; }
 
