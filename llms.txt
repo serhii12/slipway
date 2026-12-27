@@ -7,7 +7,7 @@
 - [README](README.md): what the kit does, the values an adopter sets, platform setup and adoption steps
 - [Design](docs/design.md): the reason for each rule, with public sources
 - [Restore](docs/restore.md): restore a production database from an encrypted dump
-- [Host replacement](docs/host-replacement.md): unlock, replace, resize or remove a server through the infra workflow, with a break-glass path
+- [Host replacement](docs/host-replacement.md): unlock, replace, resize or remove a server through the infra workflow, with steps for a failed replacement, a tainted server and the server of a self-hosted Infisical
 - [Retire an app](docs/retire-an-app.md): cut off an app's CI in an emergency, or retire the app and keep its backups
 - [Secret rotation](docs/secret-rotation.md): every secret with owner, scope, rotate-by date and procedure
 - [Self-hosted Infisical](docs/self-hosted-infisical.md): run the open-source Infisical on the tailnet before the second app

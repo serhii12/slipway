@@ -14,15 +14,21 @@
 # An update may turn the protection of a server off only when UNLOCK_SERVER
 # names it. It may resize a server or turn its backups off only when
 # RESIZE_SERVER names it. No input allows an update that restarts a server for
-# another reason. A create of a server needs a new tailnet key in the same plan.
-# No create or update may weaken the lock of a bucket, under any resource name.
+# another reason. A create of a server needs a new tailnet key in the same plan,
+# user_data that waits for it, and the name in its address. No create or update
+# may weaken the lock of a bucket, under any resource name, and only one resource
+# may set the lock of a bucket. The same goes for its lifecycle rules.
 #
 # One run names one server for one step, so a typo or a stale branch cannot
 # turn an unlock or a resize into a delete. The plan must hold exactly one
 # change of that kind. The old server must carry the name too, because a moved
-# block can put another server at the address. A delete or a replacement needs a
-# server that is already unlocked: Hetzner refuses it otherwise, and the apply
-# stops halfway.
+# block can put another server at the address. An import can too, so neither goes
+# with a named step. A delete or a replacement needs a server that is already
+# unlocked: Hetzner refuses it otherwise, and the apply stops halfway.
+#
+# A named run that passes says what it does, with the Hetzner ID of the server. A
+# second run of a replacement can delete the server that the first one made, and
+# only the ID tells the two apart.
 #
 # Every refusal fails, unless --advisory is given. A pull request cannot name a
 # server, so its plan job passes --advisory: a refusal that one later manual run
@@ -34,8 +40,8 @@
 # earlier plan forgot.
 #
 # The JSON holds sensitive values in plain text. The guard prints resource
-# addresses, actions and attribute names only, and it hides the errors of jq,
-# which can quote the input.
+# addresses, actions, attribute names and server IDs only, and it hides the
+# errors of jq, which can quote the input.
 set -euo pipefail
 
 UNLOCK_SERVER="${UNLOCK_SERVER:-}"
@@ -106,20 +112,31 @@ rules='
       ("server_type" | select($c.after[.] != $c.before[.]))
     ];
 
+  # It goes to the log and the job summary, so nothing but digits may pass.
+  def old_id: .change.before.id | if type == "string" and test("\\A[0-9]+\\z") then . else null end;
+  def tainted: .action_reason == "replace_because_tainted";
+  def runbook: "Read \"A tainted server\" in docs/host-replacement.md first.";
+
   # Why no input can allow a protected step on this server, or empty.
   def wrong_server:
     if name == null then never("no input can name this server. Keep it in the code.")
     elif has("previous_address") and .previous_address != null then
       never("it moves the server to a new address in the same plan. Apply the move in a change of its own first.")
+    elif .change.importing != null then
+      never("it imports the server in the same plan. Apply the import in a change of its own first.")
     elif (.change.before | type) != "object" then never("the plan does not show the old server.")
     elif .change.before.name != name then
       never("another server lives at this address. Its name in Hetzner differs from the name in the address.")
+    elif old_id == null then never("the plan does not show the Hetzner ID of the server.")
     else empty
     end;
   def wrong_target:
     first(wrong_server,
       (select(any(protection[] as $attr | .change.before[$attr]; . != false))
-        | never("the server is still locked. Run unlock_server=\(name) first.")));
+        # A tainted server is replaced in every plan, so no plan can unlock it.
+        | if tainted then never("the server is tainted and still locked, and unlock_server cannot help. \(runbook)")
+          else never("the server is still locked. Run unlock_server=\(name) first.")
+          end));
 
   def server_update:
     . as $r
@@ -127,12 +144,16 @@ rules='
     | reduce $guarded[] as $attr (.; readable($attr))
     | [$guarded[] | . as $attr | select($r | unknown($attr))] as $unknown
     | weakened as $w | ($w | join(", ")) as $list
-    | if $unknown != [] then
-        $unknown[] as $attr | never("\($attr) is unknown until apply. Set it to a fixed value.")
+    # The provider marks the addresses in public_net unknown when a fixed value
+    # in it changes, so for these the advice to set a fixed value would be wrong.
+    | def restarts($attrs): never("the provider powers the server off or resets it to change \($attrs | join(", ")). No input allows that.");
+      if $unknown != [] then
+        (($unknown - restarting)[] as $attr | never("\($attr) is unknown until apply. Set it to a fixed value.")),
+        (($unknown - ($unknown - restarting)) as $attrs | select($attrs != []) | restarts($attrs))
       else
         ([restarting[] | . as $attr | select(($r.change.after | plain($attr)) != ($r.change.before | plain($attr)))] as $attrs
           | select($attrs != [])
-          | never("the provider powers the server off or resets it to change \($attrs | join(", ")). No input allows that.")),
+          | restarts($attrs)),
         if $w == [] then empty
         elif $w - protection == [] then
           first(wrong_server, (select(server($unlock) | not)
@@ -152,8 +173,16 @@ rules='
   # replace_server does, also when a replacement stopped after the delete.
   def server_create($changes):
     if name == null then never("the guard cannot tell which tailnet key this server boots with. Make it with the server module.")
+    elif (.change.after | type) != "object" or (.change.after_unknown | type) != "object" then
+      never("the plan does not show the new server.")
+    elif unknown("name") then never("name is unknown until apply. Set it to a fixed value.")
+    elif .change.after.name != name then
+      never("the new server would get another name in Hetzner than the name in its address.")
     else key as $key
-      | if any($changes[]; .address == $key and acts(["create"], swap)) then empty
+      | if any($changes[]; .address == $key and acts(["create"], swap)) then
+          # A new key has no value yet, so user_data that is known holds none.
+          select(.change.after_unknown.user_data != true)
+          | never("its user_data does not wait for the new \($key), so the new server could boot without it.")
         elif server($replace) then never("the plan makes no new \($key), so the new server would boot with a dead key.")
         else named(["replace_server"]; "the plan makes no new \($key), so the new server would boot with a dead key. replace_server makes one.")
         end
@@ -196,6 +225,11 @@ rules='
     | need(all(.[]; type == "string")) | map(ascii_downcase);
   def rules_of($side): $side | need(has("rules")) | .rules // [];
   def without_ids: map(del(.id)) | sort;
+  # As with $name, a parameter named $bucket would hide the function.
+  def holds($kind; $wanted):
+    .type == $kind and acts(["no-op"], ["create"], ["update"])
+    and (. as $r | any(target[]; . as $attr | $r | unknown($attr)) | not)
+    and (.change.after | bucket) == $wanted;
   def bucket_rules($changes):
     . as $r
     | need((.change.after | type) == "object" and (.change.after_unknown | type) == "object")
@@ -207,15 +241,38 @@ rules='
         | if acts(["update"]) and (.change.before | bucket) != $bucket then
             never("it points at another bucket. Give each bucket a resource of its own.")
           else
-            [$changes[] | select(.type == $r.type and .change.before != null) | select((.change.before | bucket) == $bucket)] as $same
+            # The last write wins, and OpenTofu picks the order.
+            ([$changes[] | select(holds($r.type; $bucket)) | .address] | select(length > 1)
+              | . as $all | $r | never("\($all | length) resources set the rules of this bucket (\($all | join(", "))), and the last write wins. Keep one.")),
+            ([$changes[] | select(.type == $r.type and .change.before != null) | select((.change.before | bucket) == $bucket)] as $same
             | if .type == "cloudflare_r2_bucket_lock" then
                 select(any($same[]; rules_of(.change.before) as $old | $new | keeps_all($old) | not))
                 | never("it weakens the lock on the backups. Keep every rule and never lower lock_days.")
               else
                 select(any($same[] | select(. != $r); (rules_of(.change.before) | without_ids) != ($new | without_ids)))
                 | never("it changes the lifecycle rules of a bucket that another resource name holds. Keep the rules, or use a moved block.")
-              end
+              end)
           end
+      end;
+
+  # What the named run does. Only read when nothing is refused, so there is
+  # exactly one such change.
+  def explain:
+    weakened as $w
+    | if server($replace) and acts(swap) then
+        "replace_server=\(name) deletes server ID \(old_id) and its disk, and creates a new server."
+      elif server($replace) and acts(["create"]) then
+        "replace_server=\(name) creates the server. No server is deleted."
+      elif server($destroy) and acts(["delete"]) then
+        "destroy_server=\(name) deletes server ID \(old_id) and its disk for good."
+      elif server($unlock) and unlocks then
+        "unlock_server=\(name) turns off \($w | join(", ")) of server ID \(old_id). No server is deleted."
+      elif server($resize) and resizes then
+        ([(select($w | index(["server_type"])) | "changes server_type of server ID \(old_id). Hetzner powers it off for that."),
+          (select($w | index(["backups"])) | "turns the backups of server ID \(old_id) off, which deletes the existing ones.")]
+          | join(" It ")) as $steps
+        | "resize_server=\(name) \($steps) No server is deleted."
+      else empty
       end;
 
   need(length == 1) | .[0]
@@ -254,7 +311,7 @@ rules='
             elif acts(swap) then
               first(wrong_target,
                 (select(server($replace) | not)
-                  | named(["replace_server"]; "it deletes the server and its disk and builds a new one. Only replace_server allows that.")),
+                  | named(["replace_server"]; "it deletes the server and its disk and builds a new one. Only replace_server allows that.\(if tainted then " The server is tainted. \(runbook)" else "" end)")),
                 server_create($changes))
             else
               first(wrong_target,
@@ -277,6 +334,7 @@ rules='
   # A manual run names one server for one step, so it helps only if it lifts
   # every refusal in the plan.
   | {
+      does: [$changes[] | select(.type == "hcloud_server") | explain],
       never: [.[] | select(.runs == null).text],
       named: [.[] | select(.runs != null).text],
       runs: (map(.runs // []) | if . == [] then [] else . as $all | .[0] | map(select(. as $run | all($all[]; index([$run]) != null))) end | join(" or "))
@@ -288,6 +346,7 @@ result="$(jq -cs --arg unlock "$UNLOCK_SERVER" --arg resize "$RESIZE_SERVER" --a
 never="$(jq -r '.never[]' <<<"$result")"
 named="$(jq -r '.named[]' <<<"$result")"
 runs="$(jq -r '.runs' <<<"$result")"
+does="$(jq -r '.does[]' <<<"$result")"
 
 list() { # list PREFIX LINES
   [ -z "$2" ] || while IFS= read -r line; do echo "$1$line"; done <<<"$2"
@@ -295,6 +354,19 @@ list() { # list PREFIX LINES
 
 if [ -z "$never$named" ]; then
   echo "The plan harms no protected resource that was not named."
+  if [ "$names" -gt 0 ]; then
+    [ -n "$does" ] || refuse "The guard cannot say what this named run does."
+    echo "$does"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+      {
+        echo "### What this named run does"
+        echo
+        echo "$does"
+        echo
+        echo "It also applies every other change in the plan. Read the plan in the log. If a server ID here is not the one you mean, stop."
+      } >>"$GITHUB_STEP_SUMMARY"
+    fi
+  fi
   exit 0
 fi
 

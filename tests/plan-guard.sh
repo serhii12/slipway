@@ -17,12 +17,14 @@ change() {
     '{address: $a, type: $t, change: {actions: $x, before: {user_data: $s}, after: {user_data: $s}}}'
 }
 # server NAME ACTIONS [CHANGED]: CHANGED goes over the old server, which is unlocked.
+# The user_data of a new server is unknown, because it waits for the new key.
 server() {
   jq -cn --arg n "$1" --argjson x "$2" --argjson b "$SERVER" --argjson c "$OPEN" --argjson d "${3:-"{}"}" --arg s "$SECRET" \
     '($b + {name: $n, user_data: $s}) as $new
     | {address: "module.server[\"\($n)\"].hcloud_server.this", type: "hcloud_server", change: {actions: $x,
         before: (if $x == ["create"] then null else $new + $c + $d end),
-        after: (if $x == ["delete"] or $x == ["forget"] then null else $new end), after_unknown: {}}}'
+        after: (if $x == ["delete"] or $x == ["forget"] then null elif any($x[]; . == "create") then $new | del(.id, .user_data) else $new end),
+        after_unknown: (if any($x[]; . == "create") then {id: true, user_data: true} else {} end)}}'
 }
 key() { change "module.server[\"$1\"].tailscale_tailnet_key.this" tailscale_tailnet_key "$2"; }
 # update ADDRESS TYPE BEFORE AFTER [AFTER_UNKNOWN]: one in-place update.
@@ -32,13 +34,17 @@ update() {
 }
 # server_update NAME CHANGED [AFTER_UNKNOWN]: CHANGED goes over a locked server with backups.
 NET='[{"ipv4":0,"ipv4_enabled":true,"ipv6":0,"ipv6_enabled":true}]'
-SERVER='{"delete_protection":true,"rebuild_protection":true,"backups":true,"server_type":"cpx22","iso":null,"rescue":null,"public_net":'"$NET"'}'
+SERVER='{"id":"99","delete_protection":true,"rebuild_protection":true,"backups":true,"server_type":"cpx22","iso":null,"rescue":null,"public_net":'"$NET"'}'
 OPEN='{"delete_protection":false,"rebuild_protection":false}'
 server_update() {
   update "module.server[\"$1\"].hcloud_server.this" hcloud_server "$(jq -cn "$SERVER + {name: \"$1\"}")" "$(jq -cn "$SERVER + {name: \"$1\"} + $2")" "${3:-"{}"}"
 }
 # moved FROM: marks the entry on stdin as moved from the module of server FROM.
 moved() { jq -c --arg f "$1" '.previous_address = "module.server[\"\($f)\"].\(.type).this"'; }
+# imported: marks the entry on stdin as imported in the same plan.
+imported() { jq -c '.change.importing = {id: "99"}'; }
+# tainted: marks the entry on stdin as a replacement of a tainted resource.
+tainted() { jq -c '.action_reason = "replace_because_tainted"'; }
 # deposed: marks the entry on stdin as the leftover of an interrupted replacement.
 deposed() { jq -c '.deposed = "0a1b2c3d"'; }
 # lock_update RULES_BEFORE RULES_AFTER [AFTER_UNKNOWN]
@@ -94,6 +100,12 @@ allowed() {
   no_leak
   if grep -q '::warning::' "$WORK/out"; then fail "$NAME: allowed only with a warning"; fi
   pass "allows $NAME"
+}
+# says TEXT: the last guard run explained the named step in the log and in the job summary.
+says() {
+  grep -qF -- "$1" "$WORK/out" || fail "$NAME: the log does not say '$1'. $(cat "$WORK/out")"
+  grep -qF -- "$1" "$WORK/summary" || fail "$NAME: the summary does not say '$1'. $(cat "$WORK/summary")"
+  pass "explains $NAME"
 }
 # advised RUN: the pull request mode passes, and names RUN in the log and in the job summary.
 advised() {
@@ -287,7 +299,15 @@ for net in '[]' '[{"ipv4":0,"ipv4_enabled":false,"ipv6":0,"ipv6_enabled":true}]'
   plan "$(server_update prod-1 "{\"public_net\":$net,\"server_type\":\"cpx32\"}")" | RESIZE=prod-1 refused "powers the server off"
   plan "$(server_update prod-1 "{\"public_net\":$net}")" | EVENT=pull_request ARGS=--advisory refused "powers the server off"
 done
-plan "$(server_update prod-1 '{}' '{"public_net":[{"ipv4":true}]}')" | refused "public_net is unknown until apply"
+NAME="a fixed change of public_net, which hcloud 1.72.0 plans with unknown addresses"
+turned="$(server_update prod-1 '{"public_net":[{"ipv4_enabled":true,"ipv6_enabled":false}]}' '{"public_net":[{"ipv4":true,"ipv6":true}]}')"
+plan "$turned" | refused "powers the server off or resets it to change public_net"
+if grep -qF "Set it to a fixed value" "$WORK/out"; then fail "$NAME: gives advice that cannot help. $(cat "$WORK/out")"; fi
+plan "$turned" | RESIZE=prod-1 refused "powers the server off"
+plan "$turned" | EVENT=pull_request ARGS=--advisory refused "powers the server off"
+NAME="an unknown public_net next to another unknown value"
+plan "$(server_update prod-1 '{}' '{"public_net":[{"ipv4":true}],"backups":true}')" | refused "backups is unknown until apply"
+grep -qF "to change public_net" "$WORK/out" || fail "$NAME: leaves public_net out. $(cat "$WORK/out")"
 NAME="a public_net with a null in the state where the plan has a zero"
 plan "$(server_update prod-1 '{}' | jq -c '.change.before.public_net[0] |= (.ipv4 = null | .ipv6 = null)')" | allowed
 NAME="a change that resets the server"
@@ -450,6 +470,95 @@ NAME="lifecycle rules that stay the same under a new resource name"
 plan "$(rules lifecycle old "$GONE" "$(expire 60)")" "$(rules lifecycle new "$NEW" "$(expire 60)")" | allowed
 NAME="lifecycle rules that change in place"
 plan "$(rules lifecycle a '["update"]' "$(expire 60)" | jq -c --argjson r "$(expire 42)" '.change.after.rules = $r')" | allowed
+
+import="imports the server in the same plan"
+NAME="a protected step on a server that the same plan imports"
+plan "$(server prod-1 "$SWAP" | imported)" "$(key prod-1 "$SWAP")" | REPLACE=prod-1 refused "$import"
+plan "$(server prod-1 "$SWAP2" | imported)" "$(key prod-1 "$NEW")" | REPLACE=prod-1 refused "$import"
+plan "$(server prod-1 "$DEL" | imported)" | DESTROY=prod-1 refused "$import"
+plan "$(server_update prod-1 "$OPEN" | imported)" | UNLOCK=prod-1 refused "$import"
+plan "$(server_update prod-1 '{"server_type":"cpx32"}' | imported)" | RESIZE=prod-1 refused "$import"
+plan "$(server_update prod-1 "$OPEN" | imported)" | EVENT=pull_request ARGS=--advisory refused "$import"
+NAME="an import whose ID is unknown next to a replacement"
+plan "$(server prod-1 "$SWAP" | jq -c '.change.importing = {unknown: true}')" "$(key prod-1 "$SWAP")" | REPLACE=prod-1 refused "$import"
+NAME="an import of a server with no protected step"
+plan "$(server_update prod-1 '{"labels":{"a":"b"}}' | imported)" | allowed
+NAME="an import of a backup bucket with a new lock and lifecycle rule"
+plan "$(change 'module.backups["a"].cloudflare_r2_bucket.this' cloudflare_r2_bucket '["no-op"]' | imported)" \
+  "$(rules lock a "$NEW" "[$(rule 35)]")" "$(rules lifecycle a "$NEW" "$(expire 42)")" | allowed
+
+misnamed="would get another name in Hetzner than the name in its address"
+NAME="a new server with another name than its address"
+plan "$(server a "$NEW" | jq -c '.change.after.name = "b"')" "$(key a "$NEW")" | refused "$misnamed"
+plan "$(server a "$NEW" | jq -c '.change.after.name = "b"')" "$(key a "$SWAP")" | REPLACE=a refused "$misnamed"
+plan "$(server a "$NEW" | jq -c '.change.after.name = null')" "$(key a "$NEW")" | refused "$misnamed"
+plan "$(server a "$NEW" | jq -c '.change.after.name = "b"')" "$(key a "$NEW")" | EVENT=pull_request ARGS=--advisory refused "$misnamed"
+for actions in "$SWAP" "$SWAP2"; do
+  plan "$(server a "$actions" | jq -c '.change.after.name = "b"')" "$(key a "$SWAP")" | REPLACE=a refused "$misnamed"
+done
+NAME="a new server whose name is unknown"
+for actions in "$NEW" "$SWAP"; do
+  plan "$(server a "$actions" | jq -c 'del(.change.after.name) | .change.after_unknown.name = true')" "$(key a "$SWAP")" | REPLACE=a refused "name is unknown until apply"
+done
+stale="does not wait for the new"
+NAME="a new server whose user_data is known before the new key exists"
+for actions in "$NEW" "$SWAP" "$SWAP2"; do
+  plan "$(server a "$actions" | jq -c --arg s "$SECRET" '.change.after.user_data = $s | del(.change.after_unknown.user_data)')" "$(key a "$SWAP")" | REPLACE=a refused "$stale"
+  plan "$(server a "$actions" | jq -c '.change.after_unknown.user_data = false')" "$(key a "$SWAP")" | REPLACE=a refused "$stale"
+done
+plan "$(server a "$NEW" | jq -c 'del(.change.after_unknown.user_data)')" "$(key a "$NEW")" | refused "$stale"
+
+NAME="what a named run does"
+plan "$(server prod-1 "$SWAP")" "$(key prod-1 "$SWAP")" | REPLACE=prod-1 allowed
+says "replace_server=prod-1 deletes server ID 99 and its disk, and creates a new server."
+plan "$(server prod-1 "$SWAP2")" "$(key prod-1 "$NEW")" | REPLACE=prod-1 allowed
+says "replace_server=prod-1 deletes server ID 99 and its disk, and creates a new server."
+plan "$(server prod-1 "$NEW")" "$(key prod-1 "$SWAP")" | REPLACE=prod-1 allowed
+says "replace_server=prod-1 creates the server. No server is deleted."
+plan "$(server prod-1 "$DEL")" | DESTROY=prod-1 allowed
+says "destroy_server=prod-1 deletes server ID 99 and its disk for good."
+plan "$(server_update prod-1 "$OPEN")" | UNLOCK=prod-1 allowed
+says "unlock_server=prod-1 turns off delete_protection, rebuild_protection of server ID 99. No server is deleted."
+plan "$(server_update prod-1 '{"server_type":"cpx32"}')" | RESIZE=prod-1 allowed
+says "resize_server=prod-1 changes server_type of server ID 99. Hetzner powers it off for that. No server is deleted."
+plan "$(server_update prod-1 '{"backups":false}')" | RESIZE=prod-1 allowed
+says "resize_server=prod-1 turns the backups of server ID 99 off, which deletes the existing ones. No server is deleted."
+NAME="a run with no name"
+plan "$(server prod-1 "$NEW")" "$(key prod-1 "$NEW")" | allowed
+[ ! -s "$WORK/summary" ] || fail "$NAME: wrote a note"
+NAME="a protected step on a server whose ID the plan does not show"
+for id in null '""' '"99\n::warning::x"' '"abc"'; do
+  plan "$(server prod-1 "$SWAP" "{\"id\":$id}")" "$(key prod-1 "$SWAP")" | REPLACE=prod-1 refused "does not show the Hetzner ID"
+done
+
+NAME="a replacement of a tainted server that is still locked"
+broken="$(plan "$(server prod-1 "$SWAP" '{"delete_protection":true,"rebuild_protection":true}' | tainted)" "$(key prod-1 "$SWAP")")"
+section='"A tainted server" in docs/host-replacement.md'
+refused "$section" <<<"$broken"
+REPLACE=prod-1 refused "$section" <<<"$broken"
+UNLOCK=prod-1 refused "$section" <<<"$broken"
+EVENT=pull_request ARGS=--advisory refused "$section" <<<"$broken"
+if grep -qF "Run unlock_server" "$WORK/out"; then fail "$NAME: sends the operator to an unlock that cannot work"; fi
+NAME="a replacement of a tainted server that nobody named"
+plan "$(server prod-1 "$SWAP" | tainted)" "$(key prod-1 '["no-op"]')" | refused "$section"
+
+twice="set the rules of this bucket"
+for kind in lock lifecycle; do
+  if [ "$kind" = lock ]; then long="[$(rule 35)]" short="[$(rule 1)]"; else long="$(expire 42)" short="$(expire 1)"; fi
+  NAME="two new $kind resources on one bucket"
+  plan "$(rules "$kind" a "$NEW" "$long")" "$(rules "$kind" b "$NEW" "$short")" | refused "$twice"
+  plan "$(rules "$kind" a "$NEW" "$long")" "$(rules "$kind" b "$NEW" "$long")" | refused "$twice"
+  plan "$(rules "$kind" a "$NEW" "$long")" "$(rules "$kind" b "$NEW" "$short" '{"account_id":"0A","jurisdiction":"Default"}')" | refused "$twice"
+  plan "$(rules "$kind" a "$NEW" "$long")" "$(rules "$kind" b "$NEW" "$short" '{"jurisdiction":null}')" | refused "$twice"
+  plan "$(rules "$kind" a "$NEW" "$long")" "$(rules "$kind" b "$NEW" "$short")" | EVENT=pull_request ARGS=--advisory refused "$twice"
+  NAME="a second $kind resource next to one that stays or changes"
+  plan "$(rules "$kind" a '["no-op"]' "$long")" "$(rules "$kind" b "$NEW" "$long")" | refused "$twice"
+  plan "$(rules "$kind" a '["update"]' "$long")" "$(rules "$kind" b '["update"]' "$long")" | refused "$twice"
+  NAME="one new $kind resource for each of two buckets"
+  for changed in '{"bucket_name":"acme-b"}' '{"account_id":"0b"}' '{"jurisdiction":"eu"}'; do
+    plan "$(rules "$kind" a "$NEW" "$long")" "$(rules "$kind" b "$NEW" "$long" "$changed")" | allowed
+  done
+done
 
 # The pull request mode.
 NAME="a pull request that unlocks a server"

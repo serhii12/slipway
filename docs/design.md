@@ -150,8 +150,8 @@ A server holds the databases of every app on it. One wrong line in `servers`, or
 
 | Resource | Allowed in every apply | Allowed in a named run only | Never allowed |
 |---|---|---|---|
-| server | create with a new tailnet key, update | unlock, resize or turn backups off, replace, delete | forget, unlock and resize in one step, replace or delete while locked, change `public_net`, `iso` or `rescue` |
-| backup bucket, its lock, its lifecycle rule | create, update, forget | | delete, replace, weaken the lock, change the lifecycle rules under a new resource name |
+| server | create with a new tailnet key, update | unlock, resize or turn backups off, replace, delete | forget, unlock and resize in one step, replace or delete while locked, change `public_net`, `iso` or `rescue`, get another name than its address |
+| backup bucket, its lock, its lifecycle rule | create, update, forget | | delete, replace, weaken the lock, change the lifecycle rules under a new resource name, two resources for the lock or the lifecycle rules of one bucket |
 | volume | create, update | | delete, replace, forget |
 | everything else | create, update, delete, replace | | forget |
 
@@ -160,15 +160,17 @@ A named run is a manual run on the default branch with one of `unlock_server`, `
 The guard proves that the named server is the one that changes:
 
 - The plan must hold exactly one change of the named kind for that name. A typo fails, and the message lists the servers in the plan.
-- The old server must have the same name as its address. A `moved` block can put another server at an address, so a move and a protected step never go together.
+- The old server must have the same name as its address. A `moved` block can put another server at an address, so a move and a protected step never go together. An import and a protected step never go together either.
+- A new server must get the name in its address. Its `user_data` must be unknown until apply, which shows that cloud-init waits for a value that does not exist yet. A module test checks that this value is the tailnet key.
 - It refuses every change to a `deposed` server, volume or bucket. That is an object that an interrupted replacement left behind. It has the same address as the live one, so a name cannot tell them apart.
 - It refuses a guarded value that is unknown until apply.
+- It prints what a named run does, with the Hetzner ID of the server, in the log and in the job summary. A second run of a replacement can delete the server that the first run made. Only the ID shows that, so a person must read it.
 
-Rules of a lock are compared by account, jurisdiction and bucket, not by resource name. The provider sends the create of a lock as the same request as an update [81]. So a lock under a new resource name replaces the rules on the bucket. The guard allows it only when it keeps every old rule at least as strict. Lifecycle rules under a new resource name must stay the same. In place, they may change.
+Rules of a lock are compared by account, jurisdiction and bucket, not by resource name. The provider sends the create of a lock as the same request as an update [81]. So a lock under a new resource name replaces the rules on the bucket. The guard allows it only when it keeps every old rule at least as strict. Lifecycle rules under a new resource name must stay the same. In place, they may change. Two resources that write the same bucket in one plan are refused, even with equal rules, because the last write wins.
 
 The guard sees one plan at a time. If one plan forgets a lock and a later plan makes a weaker one, no plan shows both. The module refuses a lock under 35 days, and a reviewer must catch the rest.
 
-The plan JSON holds sensitive values in plain text. It goes to the guard through a pipe, never to a file or the log. The guard prints addresses, actions and attribute names only. The workflow takes the guard from the Slipway commit that runs [47], so the guard always matches the workflow. A pull request that moves the pin of the workflow moves the guard too. Review it as such.
+The plan JSON holds sensitive values in plain text. It goes to the guard through a pipe, never to a file or the log. The guard prints addresses, actions, attribute names and server IDs only. The workflow takes the guard from the Slipway commit that runs [47], so the guard always matches the workflow. A pull request that moves the pin of the workflow moves the guard too. Review it as such.
 
 ### A pull request plan only warns
 

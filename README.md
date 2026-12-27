@@ -265,7 +265,7 @@ These items need a live run on a throwaway server.
 - A self-hosted Infisical with `tailscale serve`, the Infisical action and OIDC auth over the tailnet.
 - The infra plan identity with the `auth_keys` scope and `tag:ci-infra-plan`, for a self-hosted Infisical.
 - The plan guard on a plan of real infrastructure, and its checkout through `job.workflow_*` in the infra workflow. The tests use small plan documents and mock providers.
-- The four server inputs, the failed apply after the merge, and the warning and job summary on a pull request.
+- The four server inputs, the failed apply after the merge, and the job summary of a named run, and the warning and job summary on a pull request.
 - Hetzner refusing to delete a protected server through the provider. The plan guard stops such a plan before the apply.
 - A replacement that stops after the delete, and the second run that finishes it.
 - A resize in place: the power cut, if the server powers on again, the bigger disk, and Postgres and the apps coming back.

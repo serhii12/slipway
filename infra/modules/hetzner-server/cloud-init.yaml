@@ -61,7 +61,7 @@ runcmd:
   - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin tailscale
   # Ubuntu 24.04 starts sshd on the first connection. Until then /run/sshd does
   # not exist, so sshd -t fails, and a plain reload fails too.
-  - mkdir -p /run/sshd && sshd -t && systemctl try-reload-or-restart ssh
+  - install -m 0755 -d /run/sshd && sshd -t && systemctl try-reload-or-restart ssh
   # --ssh: Tailscale answers port 22 on the tailnet and authorizes each login by the policy's ssh rules.
   - tailscale up --ssh --auth-key=${ts_auth_key} --hostname=${hostname}
   # unattended-upgrades covers Ubuntu's own repositories only. Docker stays out

@@ -32,6 +32,10 @@ run "first_boot" {
     condition     = [for f in yamldecode(hcloud_server.this.user_data).write_files : jsondecode(f.content) if f.path == "/etc/docker/daemon.json"][0] == { log-driver = "json-file", log-opts = { max-size = "10m", max-file = "3" } }
     error_message = "Docker does not write the size-limited json-file logs that the collector reads."
   }
+  assert {
+    condition     = length(tailscale_tailnet_key.this.key) > 0 && anytrue([for c in yamldecode(hcloud_server.this.user_data).runcmd : strcontains(c, "tailscale up --ssh --auth-key=${tailscale_tailnet_key.this.key} ")])
+    error_message = "cloud-init does not hold the tailnet key of this server, so the server never joins the tailnet."
+  }
 }
 
 run "a_rotated_operator_key_leaves_the_server_alone" {

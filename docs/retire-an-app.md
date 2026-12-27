@@ -106,4 +106,13 @@ The bucket still exists, so OpenTofu cannot create it. Import it first. The Clou
 2. Read the plan. It must import the bucket and create its lock and its lifecycle rule. If it wants to create or replace the bucket, stop. Compare the new lock with the one on the bucket in Cloudflare. The plan guard cannot do that, because the plan does not show a lock that OpenTofu forgot earlier. If the lock on the bucket is longer, raise `lock_days` first.
 3. Merge it. The normal apply does it, with no input. Not run live.
 4. Remove the `import` block in the next pull request.
-5. Go on with the README, "Adopt Slipway in a new service", from step 6. Skip what you kept.
+5. In the service repo, turn GitHub Actions on again. The retirement turned it off, and nothing else turns it on. Not run live.
+
+   ```sh
+   gh api -X PUT repos/<owner>/<service-repo>/actions/permissions -F enabled=true
+   ```
+
+   Then compare the allowed actions in the repo settings with those of another service repo.
+
+6. Resume the app's checks in Healthchecks.io and UptimeRobot. The retirement paused them. UptimeRobot reports the app as down until the first deploy is live. Not run live.
+7. Go on with the README, "Adopt Slipway in a new service", from step 6. Skip what you kept. Do steps 5 and 6 above before its first deploy, step 18.
