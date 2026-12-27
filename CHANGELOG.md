@@ -104,6 +104,8 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - The smoke test went on when it could not remove its container.
 - The log masks the registry token of the image lookup.
 - [docs/restore.md](docs/restore.md) runs Kamal from the app repo again after `scripts/app-database.sh`, and has its own retry steps for a server that is gone.
+- [docs/design.md](docs/design.md#how-many-apps-fit-on-one-server) counts the monthly drill for each server size. With room for it, 1 app fits on a CPX22, 5 on a CPX32 and 14 on a CPX42.
+- The docs say that kamal-proxy accepts any 2xx on `/up`. The checks of Slipway still need a 200.
 
 ### Added
 
@@ -122,3 +124,4 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - CI runs zizmor on the workflows.
 - `tests/app-database.sh` tests the name, URL and flag checks of `scripts/app-database.sh` without Docker.
 - The service template explains when `max(MIGRATIONS_COLUMN)` gives a wrong answer.
+- [README.md](README.md#what-works-today) shows what works today, what is not possible and what is out of scope, with four diagrams.

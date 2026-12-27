@@ -15,12 +15,119 @@ Each deploy does these steps:
 5. Verify the provenance of that digest. A failed check stops the deploy.
 6. Install Kamal from a lockfile with checksums.
 7. Join the tailnet and read the app secrets, both with GitHub OIDC.
-8. Run `kamal deploy` with that SHA. Its pre-deploy hook migrates the database as the owner role. kamal-proxy moves traffic only after `/up` answers 200.
+8. Run `kamal deploy` with that SHA. Its pre-deploy hook migrates the database as the owner role. kamal-proxy moves traffic only after `/up` answers with a 2xx. Answer exactly 200, because the checks in steps 2 and 9 accept nothing else.
 9. Remove the secrets from the job, then poll the public `/version.json` until it reports the SHA.
+
+```mermaid
+flowchart TD
+  CI["ci passes on a push to main"] --> BR
+  MAN["Manual run on main, with a SHA or the newest commit"] --> BR
+  BR{"Is the commit on the default branch?"}
+  BR -- "no" --> STOP["Stop. Nothing is deployed"]
+  BR -- "yes" --> LIVE{"What does the public /version.json say?"}
+  LIVE -- "a newer commit" --> SKIP["Skip the deploy"]
+  LIVE -- "a diverged commit, or 200 without a SHA" --> STOP
+  LIVE -- "no 200" --> FD{"Is first_deploy true?"}
+  FD -- "no" --> STOP
+  FD -- "yes" --> REG
+  LIVE -- "the same or an older commit" --> REG{"Is there an image of this commit in GHCR?"}
+  REG -- "no, or attest is false" --> BUILD["Build once, tagged with the SHA"]
+  REG -- "yes" --> PROV{"Do the provenance and the labels fit?"}
+  PROV -- "no" --> STOP
+  PROV -- "only the service label is missing" --> BUILD
+  PROV -- "yes" --> SMOKE
+  BUILD --> SMOKE["Smoke test on an empty Postgres: 200 on /up, and the SHA"]
+  SMOKE --> PUSH["Push the image, if this run built it"]
+  PUSH --> SIGN["With attest: sign what is missing, then verify it"]
+  SIGN --> KAMAL["Install Kamal from the lockfile"]
+  KAMAL --> TAIL["Join the tailnet with OIDC"]
+  TAIL --> SEC["Fetch the app secrets with OIDC"]
+  SEC --> CHECK["Check the kamal config and the digest of the tag"]
+  CHECK --> MIG["kamal deploy: the pre-deploy hook migrates as the owner role"]
+  MIG --> PROXY{"Does the new container answer 2xx on /up?"}
+  PROXY -- "no" --> OLD["The job fails. An old container keeps the traffic"]
+  PROXY -- "yes" --> SW["kamal-proxy moves the traffic. The job drops the secrets"]
+  SW --> PUB["Poll the public URL for 200 and the SHA"]
+```
+
+Built and tested with local stand-ins. Not yet run on real accounts.
+
+Limits: a manual run does not wait for `ci`. `first_deploy` helps only when `/version.json` gives no 200, and it skips only the comparison with the live commit. A step that fails before `kamal deploy` changes nothing on the server. A failed deploy can leave its migration applied. A failed public poll does not roll back.
 
 [docs/design.md](docs/design.md) gives the reason for each rule, with public sources.
 
 Status: the workflows, the infrastructure code and the backup scripts pass lint, validation and tests. The whole chain has not yet run on a real server. See [What is not verified yet](#what-is-not-verified-yet).
+
+## What works today
+
+These tables show what the kit can do, what it cannot do and how far each part is tested. [What is not verified yet](#what-is-not-verified-yet) lists each item that needs a live run. For pictures, see the deploy above, [the server](#who-can-do-what) and [infra runs, backups and restores](#day-two-operations).
+
+### Works and tested
+
+The workflows of this repo run these tests on every pull request, except the last row. They use local containers, mock providers and small samples, not real accounts.
+
+| What works | Test |
+|---|---|
+| Dump one app's database, encrypt it with age and store a receipt of the same snapshot, within the 128 MiB limit | [tests/backup-restore.sh](tests/backup-restore.sh) |
+| Fail a drill when the receipt differs, the dump is old, its name does not fit or its migrations table is empty | [tests/backup-restore.sh](tests/backup-restore.sh) |
+| Run one drill at a time on a server, and fail a drill that cannot clean up | [tests/restore-drill.sh](tests/restore-drill.sh) |
+| Keep each Postgres role in its own app's database, over TLS only, with no superuser login over the network | [tests/backup-restore.sh](tests/backup-restore.sh) |
+| Make an app's database and roles, rotate their passwords and refuse a wrong URL | [tests/backup-restore.sh](tests/backup-restore.sh), [tests/app-database.sh](tests/app-database.sh) |
+| Build or reuse an image, and refuse one with a wrong label or digest. `gh` and Kamal are stand-ins. | [tests/deploy-image.sh](tests/deploy-image.sh) |
+| Refuse a rollback across common forms of a migration that can break the old code | [tests/rollback-guard.sh](tests/rollback-guard.sh) |
+| Refuse a plan that deletes a backup or weakens its lock, or that unlocks, resizes, replaces or deletes a server without the named run | [tests/plan-guard.sh](tests/plan-guard.sh) |
+| Forget the bucket of a retired app, and delete neither the bucket nor its lock | [infra/modules/r2-backups/tests/retire.sh](infra/modules/r2-backups/tests/retire.sh) |
+| Refuse a trust rule with a wildcard or without an ID, one repo for two apps, and an app on the Infisical server | [infra/modules/tailnet/tests/policy.tftest.hcl](infra/modules/tailnet/tests/policy.tftest.hcl) |
+| Pin a service repo or infra repo to one Slipway commit on the default branch | [tests/pin-slipway.sh](tests/pin-slipway.sh) |
+| Deploy, roll back, back up, drill and restore on one local machine, with two apps. A person runs this. CI does not. | [tests/e2e/README.md](tests/e2e/README.md) |
+
+### Built, never run on real accounts
+
+| What is built | File |
+|---|---|
+| Make a Hetzner server with its firewall, Docker and Tailscale | [infra/modules/hetzner-server/main.tf](infra/modules/hetzner-server/main.tf) |
+| Deploy with Kamal over Tailscale SSH, with no SSH key in CI | [.github/workflows/deploy.yml](.github/workflows/deploy.yml) |
+| Trust GitHub OIDC by immutable repo IDs in Tailscale | [infra/modules/tailnet/main.tf](infra/modules/tailnet/main.tf) |
+| Fetch the app secrets from Infisical with OIDC, and drop them after Kamal | [.github/workflows/deploy.yml](.github/workflows/deploy.yml) |
+| Sign the provenance and the SBOM of an app image, and verify both before the deploy | [.github/workflows/deploy.yml](.github/workflows/deploy.yml) |
+| Lock each dump in R2 for 35 days and delete it after 42 | [infra/modules/r2-backups/main.tf](infra/modules/r2-backups/main.tf) |
+| Set Cloudflare DNS, Full (strict) TLS, managed WAF rules and one rate limit | [infra/modules/cloudflare-dns/main.tf](infra/modules/cloudflare-dns/main.tf) |
+| Plan a pull request with read-only tokens, apply after the merge and check for drift every night | [.github/workflows/infra.yml](.github/workflows/infra.yml) |
+| Unlock, resize, replace or delete a server in a named run | [docs/host-replacement.md](docs/host-replacement.md) |
+| Run Infisical on a server of its own, and restore it | [docs/self-hosted-infisical.md](docs/self-hosted-infisical.md) |
+| Cut off an app's CI, or retire the app | [docs/retire-an-app.md](docs/retire-an-app.md) |
+| Send traces, metrics and logs to a real telemetry backend | [templates/platform/otel/collector.yaml](templates/platform/otel/collector.yaml) |
+
+### Not possible by design
+
+| What you cannot do | File |
+|---|---|
+| Protect an app from the CI of another app on the same server. The `deploy` user is root there through Docker. | [infra/modules/hetzner-server/cloud-init.yaml](infra/modules/hetzner-server/cloud-init.yaml) |
+| Prove at the server that a request came through your own Cloudflare zone | [docs/design.md](docs/design.md#the-origin-cannot-check-the-pull-certificate) |
+| Restore to any point in time, or restore a live database without downtime. Writes after the dump are lost. | [docs/restore.md](docs/restore.md) |
+| Roll back the database, or roll back to an image that is no longer on the server | [.github/workflows/rollback.yml](.github/workflows/rollback.yml) |
+| Sign images of a private repo on GitHub Free, Pro or Team | [docs/design.md](docs/design.md#every-image-has-a-signed-provenance-and-an-sbom) |
+| Put two apps in one repo | [infra/modules/tailnet/variables.tf](infra/modules/tailnet/variables.tf) |
+| Delete a backup bucket, its lock or its lifecycle rule through OpenTofu | [infra/modules/r2-backups/main.tf](infra/modules/r2-backups/main.tf) |
+| Run the drill workflow for a self-hosted Infisical. A person runs that drill. | [docs/self-hosted-infisical.md](docs/self-hosted-infisical.md#restore-infisical) |
+| Serve apps from two Cloudflare zones in one environment, unless you change its `main.tf` | [infra/envs/prod/main.tf](infra/envs/prod/main.tf) |
+| Update the files that you copied from `templates/` with the pin script. It moves pins only. | [scripts/pin-slipway.sh](scripts/pin-slipway.sh) |
+| See a change by hand, or more than one plan, in the plan guard | [scripts/plan-guard.sh](scripts/plan-guard.sh) |
+
+### Out of scope
+
+| What you bring or do yourself | File |
+|---|---|
+| The `ci` workflow and the tests of your app | [templates/service/.github/workflows/deploy.yml](templates/service/.github/workflows/deploy.yml) |
+| The migrate command of your app | [templates/service/.kamal/hooks/pre-deploy](templates/service/.kamal/hooks/pre-deploy) |
+| New tokens, passwords and age keys, and their rotation | [docs/secret-rotation.md](docs/secret-rotation.md) |
+| The telemetry backend | [templates/platform/config/deploy.yml](templates/platform/config/deploy.yml) |
+| A move of an app to another server | [docs/host-replacement.md](docs/host-replacement.md#remove-a-server) |
+| The removal of a retired app's database, roles and containers | [docs/retire-an-app.md](docs/retire-an-app.md#retire-an-app-for-good) |
+| Upgrades of Docker on a server | [infra/modules/hetzner-server/cloud-init.yaml](infra/modules/hetzner-server/cloud-init.yaml) |
+| Upgrades to a new Postgres major | [.github/dependabot.yml](.github/dependabot.yml) |
+| Upgrades of a self-hosted Infisical | [docs/self-hosted-infisical.md](docs/self-hosted-infisical.md#upgrades) |
+| The approval of a deploy, rollback, restore, payment or data delete that an agent proposes | [AGENTS.md](AGENTS.md#stop-and-ask) |
 
 ## What is in this repo
 
@@ -68,6 +175,36 @@ Each trust boundary has its own credentials. No service repo holds a credential 
 No Postgres role of one app can log in to the database of another app. `<db>` is the app name with dashes changed to underscores. An app name must not end in `-app`, `-owner` or `-backup`. Those endings would give two apps the same role name. With the default Tailscale tags, the names `infra` and `infra-plan` are taken too.
 
 The `deploy` user is in the `docker` group, which is root on that server. Through it, an app's CI can reach every container on its server, the shared Postgres included. Thus apps that must not reach each other need separate servers. See [docs/design.md](docs/design.md).
+
+```mermaid
+flowchart TD
+  USR["Visitor"] --> CF["Cloudflare: TLS, WAF, rate limit"]
+  CF -- "TCP 80 and 443" --> FW["Hetzner firewall"]
+  subgraph SRV["Server prod-1"]
+    PX["kamal-proxy"] --> WA["App A"]
+    PX --> WB["App B"]
+    WA -- "database A only" --> DB[("platform-db")]
+    WB -- "database B only" --> DB
+    BA["Backup of app A"] -- "reads database A only" --> DB
+    WA -- "OTLP" --> OT["platform-otel"]
+    WB -- "OTLP" --> OT
+  end
+  FW --> PX
+  CI["CI of app A"] -- "Tailscale SSH as deploy" --> SRV
+  ADM["Admin"] -- "Tailscale SSH as deploy, or as root after a recent sign-in" --> SRV
+  AGT["Coding agent"] --> DEV["Dev box"]
+  AGT -. "denied" .-> SRV
+  BA -- "encrypted dump" --> R2[("R2 bucket of app A")]
+  OT -- "traces, metrics, logs" --> TEL["Telemetry backend"]
+  CI -- "HTTPS 443" --> INF["Self-hosted Infisical, on a server of its own"]
+  ADM -- "HTTPS 443" --> INF
+  ICI["Infra CI"] -- "HTTPS 443" --> INF
+  SRV -. "denied" .-> INF
+```
+
+Built and tested with local stand-ins. Not yet run on real accounts.
+
+Limits: the arrows of the self-hosted Infisical exist only if you run one. App B has its own CI, backup and bucket too. The CI of app A can reach app B on this server, because `deploy` is root there through Docker. The firewall also opens UDP 41641 to everyone by default, for direct Tailscale paths. Only tests with mock providers cover Cloudflare, the firewall and the Tailscale policy.
 
 ## Values that you set
 
@@ -245,6 +382,69 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
 - Upgrade the shared Postgres to a new minor: change the digest in `platform/config/deploy.yml`, then `kamal accessory reboot db -d <server>`. Every app on that server loses its database for the restart. Pick a quiet hour.
 - Upgrade Slipway: read [CHANGELOG.md](CHANGELOG.md), then run `scripts/pin-slipway.sh` with the new tag. It does not update the files that you copied. It moves every pin, checks that the backup image exists and, when `gh` is installed and signed in, verifies its provenance.
 - After a Kamal upgrade: run `kamal proxy reboot` once per server.
+
+<details>
+<summary>Diagram: what a named infra run can and cannot do</summary>
+
+```mermaid
+flowchart TD
+  PR["Pull request in the infra repo"] --> PG{"What does the plan guard see?"}
+  PG -- "nothing that it refuses" --> OK["Merge. The normal apply runs"]
+  PG -- "a step that one input allows" --> WARN["Warning. After the merge, the normal apply fails on purpose"]
+  PG -- "anything else" --> NO["Refused. The run fails"]
+  WARN --> RUN["Manual run on the default branch, with one input"]
+  RUN --> UNL["unlock_server: turn the delete and rebuild protection off"]
+  RUN --> RES["resize_server: change the type, or turn the Hetzner backups off"]
+  RUN --> REP["replace_server: new server, new disk, new tailnet key"]
+  RUN --> DES["destroy_server: delete the server and its disk"]
+  REP -- "the old server exists" --> LOCK{"Is its protection off?"}
+  DES --> LOCK
+  LOCK -- "no" --> FIRST["Refused. Run unlock_server first"]
+  LOCK -- "yes" --> ONE
+  REP -- "the old server is gone" --> ONE
+  UNL --> ONE{"Exactly one such change for that name, and nothing else that the guard refuses?"}
+  RES --> ONE
+  ONE -- "no" --> NO
+  ONE -- "yes, with mode apply" --> APPLY["Apply this plan, with every other merged change in it"]
+```
+
+Built and tested with local stand-ins. Not yet run on real accounts.
+
+Limits: `replace_server` needs no pull request first. No input lets a run delete a backup bucket, weaken its lock, delete a volume, rename a server or change its `public_net`, `iso` or `rescue`. A tainted server that is locked needs a [state change by hand](docs/host-replacement.md#a-tainted-server). The guard sees one plan only. It cannot see a change by hand or a laptop apply.
+
+</details>
+
+<details>
+<summary>Diagram: backup, monthly drill and manual restore</summary>
+
+```mermaid
+flowchart TD
+  DB[("platform-db")] -- "nightly, one snapshot" --> BK["Backup container of the app: dump, encrypt, write a receipt"]
+  BK --> R2[("R2 bucket of the app, locked for 35 days")]
+  DR["Monthly drill: claim the server, start a scratch Postgres"] --> AGE{"Is the newest dump at most 26 hours old, with a name that fits?"}
+  R2 --> AGE
+  AGE -- "yes" --> CMP{"Restore into the scratch Postgres. Does the receipt match?"}
+  AGE -- "no" --> BAD["The drill fails and sends no ping"]
+  CMP -- "no" --> BAD
+  CMP -- "yes" --> PING["Ping Healthchecks.io"]
+  PING --> CLEAN["Remove the scratch Postgres and the claim"]
+  BAD --> CLEAN
+  R2 --> NEW["Restore by hand, steps 1 to 7: restore a dump into a new database"]
+  NEW --> MATCH{"Step 8: does the receipt match?"}
+  MATCH -- "no" --> OTHER["Stop. Pick another dump. The live database is unchanged"]
+  MATCH -- "yes" --> S9["Step 9: ask the owner, turn Actions off, read the live SHA from the server"]
+  S9 --> S10["Step 10: ask the owner, show the 503 page, stop the app"]
+  S10 --> S11["Step 11: rename the databases, so the restored one is live"]
+  S11 --> S12["Step 12: set the roles and grants with app-database.sh"]
+  S12 --> S13["Step 13: turn Actions on, deploy that SHA with first_deploy, end the 503 page"]
+  S13 --> S14["Steps 14 to 16: check the release, take a backup, drop the old database after 7 days"]
+```
+
+Built and tested with local stand-ins. Not yet run on real accounts.
+
+Limits: the drill never touches `platform-db`, and it proves the newest dump only. A restore loses every write after the dump, and visitors get a 503 from step 10 to step 13. Step 16 needs the OK of the owner too. This is the path for one damaged or missing database. A lost server has [its own path](docs/restore.md#if-the-whole-server-is-gone).
+
+</details>
 
 ## What is not verified yet
 
