@@ -132,7 +132,7 @@ sub is_data {
   my ($statement, $in_body) = @_;
   $statement =~ s/^.*\b(?:begin|then|else|loop)\b//is if $in_body;
   return 0 if $statement =~ /(?:\b|_)exec(?:ute)?\b/i;
-  if ($is_sql && !$in_body && $statement =~ /^\s*(?:select|with)\b/i) {
+  if ($is_sql && !$in_body && $statement =~ /^\s*(?:select|with|values)\b/i) {
     return 0 if $text =~ /\\g(?:exec|set)\b/;
     while ($statement =~ /($IDENT)\s*(?=(\((?:[^()]++|(?2))*+\)))/g) {
       my ($name, $args) = ($1, $2);
@@ -140,7 +140,7 @@ sub is_data {
     }
     return 1;
   }
-  return $statement =~ /^\s*(?:insert|update|delete|merge|values|comment|copy|alter\s+table|create\s+(?!(?:or\s+replace\s+)?(?:function|procedure)\b))\b/i;
+  return $statement =~ /^\s*(?:insert|update|delete|merge|comment|copy|alter\s+table|create\s+(?!(?:or\s+replace\s+)?(?:function|procedure)\b))\b/i;
 }
 
 # search_sql SQL: adds its statements, and the SQL in its literals, to @sql. Only

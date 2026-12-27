@@ -164,8 +164,12 @@ matches "$(printf "ALTER TABLE users ADD c text DEFAULT E'abc' -- note\n  '\\\\'
 matches "$(printf "ALTER TABLE users ADD c text DEFAULT 'abc'\n'\\\\' CHECK (id > 0);")"
 # These run the string.
 matches "SELECT run_everywhere('ALTER TABLE users ADD c int NOT NULL');"
-matches "$(printf "SELECT 'ALTER TABLE users ADD c int NOT NULL' \\\\\\\\gexec")"
-matches "$(printf "SELECT 'ALTER TABLE users ADD c int NOT NULL';\n\\\\\\\\gexec")"
+matches "$(printf "SELECT 'ALTER TABLE users ADD c int NOT NULL' \\\\gexec")"
+matches "$(printf "SELECT 'ALTER TABLE users ADD c int NOT NULL';\n\\\\gexec")"
+matches "$(printf "VALUES ('ALTER TABLE users ADD c int NOT NULL') \\\\gexec")"
+matches "$(printf "VALUES ('ALTER TABLE users ADD c int NOT NULL') \\\\gset")"
+matches "VALUES (run_everywhere('ALTER TABLE users ADD c int NOT NULL'));"
+matches "execute \"VALUES ('ALTER TABLE users ADD c int NOT NULL')\"" db/migrations/0002_x.rb
 matches "DO \$\$ DECLARE q text; BEGIN SELECT 'ALTER TABLE users ADD c int NOT NULL' INTO q; EXECUTE q; END \$\$;"
 # The old code writes to the parent, and Postgres sends the row to the partition.
 matches 'CREATE TABLE users_new PARTITION OF users FOR VALUES FROM (1) TO (10); ALTER TABLE users_new ALTER c1 SET NOT NULL;'
@@ -205,6 +209,7 @@ harmless 'CREATE TABLE tags AS SELECT id FROM users; ALTER TABLE tags ALTER id S
 harmless 'CREATE TABLE tags AS WITH u AS (SELECT id FROM users) SELECT id FROM u; CREATE UNIQUE INDEX i ON tags(id);'
 harmless 'CREATE TABLE tags(id int) PARTITION BY RANGE (id); CREATE TABLE tags0 PARTITION OF tags FOR VALUES FROM (1) TO (10); ALTER TABLE tags0 ALTER id SET NOT NULL;'
 harmless "SELECT 'ALTER TABLE users ADD COLUMN c int NOT NULL';"
+harmless "VALUES ('ALTER TABLE users ADD COLUMN c int NOT NULL');"
 harmless "WITH batch(v) AS (VALUES ('ALTER TABLE users ADD c int NOT NULL')) INSERT INTO log SELECT v FROM batch;"
 harmless 'ALTER TABLE users ADD COLUMN generated boolean;'
 # A known limit, allowed on purpose. Once tags holds a row of a user, the old

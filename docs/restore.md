@@ -127,7 +127,7 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
 
       Kamal finished in each run that prints such a line, also in a run that says `never served`. The newest of them must name the SHA from the server. A run that was skipped, or that failed before Kamal finished, prints none. If the app still answers, `sha` in `https://<app host>/version.json` must be the same too.
 
-   5. Write down the live SHA. Stop and ask the owner if no container is left, if two roles or two columns name different commits, if no run names a SHA, or if the server and the runs disagree. Do not guess. An older commit can break on the data.
+   5. Write down the live SHA. Stop and ask the owner if no container is left, if two roles or two columns name different commits, if no run names a SHA, or if the server and the runs disagree. Do not guess. An older commit can break on the data. If you stop here, turn Actions on again as in step 13.
 
 10. Stop and ask the owner before this step. Ask for steps 10 to 13 together, the deploy too. The app is down until step 13. Show the maintenance page and stop the app container.
 
