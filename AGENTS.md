@@ -44,6 +44,7 @@ tofu fmt -check -recursive infra
 for d in infra/envs/* infra/modules/*; do (cd "$d" && tofu init -backend=false >/dev/null && tofu validate && { [ ! -d tests ] || tofu test; }); done
 infra/modules/r2-backups/tests/retire.sh
 tests/plan-guard.sh
+tests/output-summary.sh
 tests/pin-slipway.sh
 tests/new-app.sh
 tests/rollback-guard.sh

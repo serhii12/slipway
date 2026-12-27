@@ -134,6 +134,8 @@ jobs:
         run: tests/rollback-guard.sh
       - name: plan-guard
         run: tests/plan-guard.sh
+      - name: output-summary
+        run: tests/output-summary.sh
       - name: app-database
         run: tests/app-database.sh
       # Docker, yq 4, jq, curl, ruby, perl and python3 are part of the runner image.
