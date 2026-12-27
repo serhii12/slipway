@@ -50,19 +50,19 @@ done
 exec "$REAL_CURL" "${args[@]}"
 SHIM
 # The smoke test talks to a local server, so its container is not needed.
-# FAKE_REMOTE is the digest that the registry reports. DROP_LABELS plays a
-# BuildKit frontend that ignores --label.
+# FAKE_REMOTE is the digest that the registry reports. DROP_LABEL plays a
+# BuildKit frontend that ignores one --label.
 cat >"$WORK/bin/docker" <<'SHIM'
 #!/usr/bin/env bash
 case "$1" in
-  run) printf '%s\n' "$*" >"$WORK/docker-run"; exit 0 ;;
+  run) printf '%s\n' "$*" >"$WORK/docker-run"; echo "${DOCKER_HOST:-}" >"$WORK/docker-host"; exit 0 ;;
   rm) [ -z "${FAKE_RM:-}" ] || { echo "cannot remove container" >&2; exit 1; }; exit 0 ;;
   logs | login) exit 0 ;;
   buildx) [ -z "${FAKE_REMOTE:-}" ] || { echo "{\"digest\":\"$FAKE_REMOTE\"}"; exit 0; } ;;
   build)
-    if [ -n "${DROP_LABELS:-}" ]; then
+    if [ -n "${DROP_LABEL:-}" ]; then
       args=()
-      while [ $# -gt 0 ]; do [ "$1" != --label ] || { shift 2; continue; }; args+=("$1"); shift; done
+      while [ $# -gt 0 ]; do [[ "$1 ${2:-}" != "--label $DROP_LABEL="* ]] || { shift 2; continue; }; args+=("$1"); shift; done
       set -- "${args[@]}"
     fi ;;
 esac
@@ -72,12 +72,14 @@ cat >"$WORK/bin/gh" <<'SHIM'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$WORK/gh-args"
 [ -z "${FAKE_GH:-}" ] || { echo "gh: no matching attestation" >&2; exit 1; }
+# NO_SBOM plays an image with provenance only.
+case "$*" in *spdx*) [ -z "${NO_SBOM:-}" ] || { echo "gh: no matching attestation" >&2; exit 1; } ;; esac
 SHIM
 # kamal.yml has the form that Kamal 2.13.0 prints for `kamal config`.
 cat >"$WORK/bin/bundle" <<'SHIM'
 #!/usr/bin/env bash
 case "$*" in
-  "exec kamal config "*) cat "$WORK/kamal.yml" ;;
+  "exec kamal config --version=$DEPLOY_SHA") cat "$WORK/kamal.yml" ;;
   "exec kamal deploy "*) echo "$*" >"$WORK/deployed" ;;
   *) echo "unexpected: bundle $*" >&2; exit 1 ;;
 esac
@@ -117,7 +119,8 @@ export APP=shop APP_DIR=app DEPLOY_SHA=$SHA ACTOR=tester GH_TOKEN=none ATTEST=tr
 export GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=Acme/shop GITHUB_REPOSITORY_OWNER=Acme
 export SIGNER_REPO=kit/slipway SIGNER_PATH=.github/workflows/deploy.yml SIGNER_SHA=$OTHER
 REGISTRY="$(yq -e '.jobs.ship.env.REGISTRY' "$DEPLOY")"
-export REGISTRY
+SBOM_TYPE="$(yq -e '.jobs.ship.env.SBOM_TYPE' "$DEPLOY")"
+export REGISTRY SBOM_TYPE
 : >"$WORK/env"
 
 INPUTS="Check the inputs"
@@ -126,6 +129,9 @@ TIP="Skip if production already runs a newer commit"
 NAMES="Name the image and log in to the registry"
 VERIFY="Verify the provenance of the existing image"
 VERIFY_NEW="Verify the provenance of the exact digest"
+SBOM="Look for a verified SBOM of the reused image"
+SBOM_WRITE="Write the SBOM of the exact digest"
+SBOM_VERIFY="Verify the SBOM of the exact digest"
 KAMAL="Deploy the tested image"
 LOOK="Look for an image of this commit in the registry"
 REUSE="Reuse the verified image if Kamal will accept it"
@@ -225,8 +231,11 @@ pass "a missing tag leads to a build"
 step "$BUILD" || fail "build"
 kamal_validates || fail "Kamal would refuse the built image"
 [ "$(docker inspect -f "{{ index .Config.Labels \"$REVISION\" }}" "$IMAGE")" = "$SHA" ] || fail "the Dockerfile replaced the revision label"
-if DROP_LABELS=1 step "$BUILD"; then fail "went on with an image without the labels"; fi
-says 'does not carry the revision and service labels'
+# Each label alone: the LABEL line of the Dockerfile wins for the one that is dropped.
+for label in service "$REVISION"; do
+  if DROP_LABEL="$label" step "$BUILD"; then fail "went on with a wrong label $label"; fi
+  says 'does not carry the revision and service labels'
+done
 step "$BUILD" || fail "second build"
 if FAKE_REMOTE="sha256:$(printf '%064d' 0)" step "$PUSH"; then fail "went on when the registry digest differs"; fi
 says 'in the registry, not the pushed sha256:'
@@ -251,7 +260,19 @@ step "$VERIFY_NEW" || fail "verify the new digest"
 args_have attestation verify "oci://$IMAGE_NAME@${pushed#*=}" --repo "$GITHUB_REPOSITORY" \
   --signer-workflow "$SIGNER_REPO/$SIGNER_PATH" --signer-digest "$SIGNER_SHA" --deny-self-hosted-runners
 if FAKE_GH=1 step "$VERIFY_NEW"; then fail "went on after a refused provenance of the new digest"; fi
-pass "both verify steps name the digest, the repo and the signer, and a refusal stops the run"
+# actions/attest takes the predicate type from the version in the SBOM file.
+[ "$SBOM_TYPE" = https://spdx.dev/Document/v2.3 ] || fail "the SBOM type is $SBOM_TYPE"
+syft="$(NAME_OF_STEP="$SBOM_WRITE" yq -e '.jobs.ship.steps[] | select(.name == strenv(NAME_OF_STEP)) | .run' "$DEPLOY")"
+[[ "$syft" == *'spdx-json@2.3='* ]] || fail "Syft writes another SPDX version than SBOM_TYPE"
+for name in "$SBOM" "$SBOM_VERIFY"; do
+  rm -f "$WORK/gh-args"
+  step "$name" || fail "$name"
+  args_have attestation verify "oci://$IMAGE_NAME@${pushed#*=}" --repo "$GITHUB_REPOSITORY" \
+    --signer-workflow "$SIGNER_REPO/$SIGNER_PATH" --predicate-type "$SBOM_TYPE" --deny-self-hosted-runners
+done
+args_have --signer-digest "$SIGNER_SHA"
+if NO_SBOM=1 step "$SBOM_VERIFY"; then fail "went on without the SBOM of the digest"; fi
+pass "every verify step names the digest, the repo and the signer, and a refusal stops the run"
 
 docker rmi -f "$IMAGE" >/dev/null
 step "$REUSE" || fail "reuse"
@@ -272,11 +293,40 @@ has_condition "$BUILD" "$FRESH"
 has_condition "$SMOKE" "$GO"
 has_condition "$PUSH" "$FRESH"
 has_condition "Warn that provenance is off" "$GO && !inputs.attest"
-for signs in "Write the SBOM of the pushed digest" "Attest build provenance" "Attest the SBOM" "$VERIFY_NEW"; do
+for signs in "Attest build provenance" "$VERIFY_NEW"; do
   has_condition "$signs" "$FRESH && inputs.attest"
 done
 has_condition "$KAMAL" "$GO"
 pass "attest: false never reuses an image"
+
+# runs STEP REUSED SBOM-FOUND ATTEST: evaluates the condition of a step.
+runs() {
+  local text
+  text="$(condition "$1")"
+  text="${text//steps.tip.outputs.skip/\'\'}"
+  text="${text//steps.reuse.outputs.reuse/\'$2\'}"
+  text="${text//steps.sbom.outputs.found/\'$3\'}"
+  text="${text//inputs.attest/\'$4\' == \'true\'}"
+  [[ "$text" != *steps.* && "$text" != *inputs.* ]] || fail "cannot evaluate the condition of '$1': $text"
+  eval "[[ $text ]]"
+}
+# A run that stopped between the two attestations left provenance and no SBOM.
+SBOM_STEPS=("$SBOM_WRITE" "Attest the SBOM" "$SBOM_VERIFY")
+runs "$SBOM" true '' true || fail "a reuse does not look for the SBOM"
+NO_SBOM=1 step "$SBOM" || fail "stopped at a missing SBOM"
+if output found=true; then fail "found an SBOM that is not there"; fi
+for name in "${SBOM_STEPS[@]}"; do runs "$name" true '' true || fail "a reused image without an SBOM skips '$name'"; done
+for name in "$BUILD" "$PUSH" "Attest build provenance"; do if runs "$name" true '' true; then fail "a missing SBOM starts '$name'"; fi; done
+step "$SBOM" || fail "the SBOM of a reused image"
+output found=true || fail "missed the SBOM"
+for name in "${SBOM_STEPS[@]}"; do
+  if runs "$name" true true true; then fail "'$name' runs again for an image with an SBOM"; fi
+  runs "$name" '' '' true || fail "a new image skips '$name'"
+  if runs "$name" '' '' false; then fail "'$name' runs with attest: false"; fi
+done
+order="$(yq '.jobs.ship.steps[].name' "$DEPLOY")"
+[ "$(grep -nxF "$SBOM_VERIFY" <<<"$order" | cut -d: -f1)" -lt "$(grep -nxF "$KAMAL" <<<"$order" | cut -d: -f1)" ] || fail "the deploy comes before the SBOM check"
+pass "a reused image without a verified SBOM gets one before the deploy, and one with it does not"
 
 # plant LABEL...: puts an image with these labels under the tag. A flag wins over
 # the LABEL line of the Dockerfile, and an empty service counts as none.
@@ -419,6 +469,7 @@ mkdir -p "$WORK/home"
 config 'SVCimage: acme/shop-old\nREG'
 hook || fail "the pre-deploy hook"
 grep -qF -- "-e DATABASE_URL $IMAGE migrate up" "$WORK/docker-run" || fail "the hook ran $(cat "$WORK/docker-run")"
+[ "$(cat "$WORK/docker-host")" = ssh://deploy@prod-1 ] || fail "the hook migrated on $(cat "$WORK/docker-host")"
 grep -qxF -- "--version=$SHA" "$WORK/kamal-args" || fail "the hook asked Kamal for another version"
 if grep -q -- --destination "$WORK/kamal-args"; then fail "the hook named a destination that Kamal has not"; fi
 KAMAL_DESTINATION=prod-2 hook || fail "the hook with a destination"

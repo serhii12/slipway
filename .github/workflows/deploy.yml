@@ -110,6 +110,9 @@ jobs:
       APP_URL: ${{ inputs.app_url }}
       APP_PORT: ${{ inputs.app_port }}
       REGISTRY: ghcr.io
+      # actions/attest builds this from the version in the SBOM file, so it goes
+      # with the version that Syft writes below.
+      SBOM_TYPE: https://spdx.dev/Document/v2.3
       # A deploy that waits for CI runs on workflow_run, where github.sha is the
       # branch tip, not the commit that CI tested.
       DEPLOY_SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
@@ -402,6 +405,28 @@ jobs:
           echo "reuse=true" >>"$GITHUB_OUTPUT"
           echo "::notice::Reusing the verified $IMAGE_DIGEST for $DEPLOY_SHA without a build."
 
+      # The provenance is signed before the SBOM, so a run that stopped between
+      # the two left an image without one. The steps below then add it to this
+      # digest. A rebuild would put a new digest under a tag that may be live. A
+      # failure of GitHub looks the same here and only costs a second SBOM.
+      - name: Look for a verified SBOM of the reused image
+        id: sbom
+        if: steps.reuse.outputs.reuse == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_REPO: ${{ steps.slipway.outputs.repo }}
+          SIGNER_PATH: ${{ steps.slipway.outputs.path }}
+        run: |
+          if gh attestation verify "oci://${IMAGE_NAME}@${IMAGE_DIGEST}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$SIGNER_REPO/$SIGNER_PATH" \
+            --predicate-type "$SBOM_TYPE" \
+            --deny-self-hosted-runners; then
+            echo "found=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice::$IMAGE_DIGEST has no verified SBOM. This run writes and attests one before the deploy."
+          fi
+
       - name: Build once, tagged by commit
         if: steps.tip.outputs.skip != 'true' && steps.reuse.outputs.reuse != 'true'
         run: |
@@ -483,8 +508,8 @@ jobs:
       # Syft directly, with a checksum, is the same tool that anchore/sbom-action
       # downloads, without that action's artifact and release uploads. A new
       # release moves in only after the 7-day cooldown that Dependabot uses.
-      - name: Write the SBOM of the pushed digest
-        if: steps.tip.outputs.skip != 'true' && steps.reuse.outputs.reuse != 'true' && inputs.attest
+      - name: Write the SBOM of the exact digest
+        if: steps.tip.outputs.skip != 'true' && steps.sbom.outputs.found != 'true' && inputs.attest
         env:
           SYFT_VERSION: "1.57.2"
           SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
@@ -494,7 +519,7 @@ jobs:
             "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
           echo "$SYFT_SHA256  $dir/syft.tgz" | sha256sum -c -
           tar -xzf "$dir/syft.tgz" -C "$dir" syft
-          "$dir/syft" scan "registry:${IMAGE_NAME}@${IMAGE_DIGEST}" -q -o "spdx-json=$RUNNER_TEMP/sbom.spdx.json"
+          "$dir/syft" scan "registry:${IMAGE_NAME}@${IMAGE_DIGEST}" -q -o "spdx-json@2.3=$RUNNER_TEMP/sbom.spdx.json"
 
       - name: Attest build provenance
         if: steps.tip.outputs.skip != 'true' && steps.reuse.outputs.reuse != 'true' && inputs.attest
@@ -504,7 +529,7 @@ jobs:
           subject-digest: ${{ env.IMAGE_DIGEST }}
 
       - name: Attest the SBOM
-        if: steps.tip.outputs.skip != 'true' && steps.reuse.outputs.reuse != 'true' && inputs.attest
+        if: steps.tip.outputs.skip != 'true' && steps.sbom.outputs.found != 'true' && inputs.attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE_NAME }}
@@ -525,6 +550,21 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "$SIGNER_REPO/$SIGNER_PATH" \
             --signer-digest "$SIGNER_SHA" \
+            --deny-self-hosted-runners
+
+      - name: Verify the SBOM of the exact digest
+        if: steps.tip.outputs.skip != 'true' && steps.sbom.outputs.found != 'true' && inputs.attest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_REPO: ${{ steps.slipway.outputs.repo }}
+          SIGNER_PATH: ${{ steps.slipway.outputs.path }}
+          SIGNER_SHA: ${{ steps.slipway.outputs.sha }}
+        run: |
+          gh attestation verify "oci://${IMAGE_NAME}@${IMAGE_DIGEST}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$SIGNER_REPO/$SIGNER_PATH" \
+            --signer-digest "$SIGNER_SHA" \
+            --predicate-type "$SBOM_TYPE" \
             --deny-self-hosted-runners
 
       # Checked out after the build, so the app's build context never holds it.
