@@ -66,7 +66,7 @@ Every third-party action is pinned to a full commit SHA. In March 2025, attacker
 
 ## Every image has a signed provenance and an SBOM
 
-After the push, the deploy workflow reads the digest of the local image. The registry must name the same digest for the tag. Syft writes an SPDX SBOM of that digest. Then `actions/attest` signs two attestations for the digest: SLSA build provenance and the SBOM [42]. Before `kamal deploy`, `gh attestation verify` checks the provenance of the same digest. A failed check stops the deploy.
+After the push, the deploy workflow reads the digest of the local image. The registry must name the same digest for the tag. Syft writes an SPDX SBOM of that digest. Then `actions/attest` signs two attestations for the digest: SLSA build provenance and the SBOM [42]. Before `kamal deploy`, `gh attestation verify` checks the provenance and the SBOM of the same digest. A failed check stops the deploy. A run that stopped between the two attestations left an image without an SBOM. The next run of that commit then writes and attests one for the same digest. It does not build again, because the tag may be live.
 
 Slipway uses GitHub artifact attestations, not cosign keyless. Both sign with a short-lived Sigstore certificate from the OIDC token of the job. GitHub attestations need fewer parts.
 
@@ -355,7 +355,7 @@ A key holder can still upload a well-formed dump with a current name. The drill 
 
 The restored database is a full copy of production. The drill starts it on a new Docker network with `--internal`, which has no route to any other network [67]. Only the app's backup container joins it. The Postgres password is new for each run, and the job masks it.
 
-If the runner dies, nothing runs the cleanup. So Postgres runs under `timeout`, which stops it after 45 minutes, and `--rm` then deletes the container and its volume. The next drill of the same repo, app and environment removes any network or container that a dead run left. A concurrency group runs one such job at a time, so a leftover with that label belongs to no live run. No drill removes the objects of another app or environment.
+If the runner dies, nothing runs the cleanup. So Postgres runs under `timeout`, which stops it after 45 minutes, and `--rm` then deletes the container and its volume. The next drill of the same repo, app and environment removes any network or container that a dead run left. A concurrency group runs one such job at a time, so a leftover with that label belongs to no live run. A drill that restored but could not clean up fails, because a copy of production is still on the server. No drill removes the objects of another app or environment.
 
 The scratch Postgres shares the server with the live apps. So it has a cap of 512 MB of memory and 1 CPU by default. The inputs `scratch_memory` and `scratch_cpus` change the caps. The app counts in [How many apps fit on one server](#how-many-apps-fit-on-one-server) leave no room for it on CPX32 and CPX42, so run one app less there or lower the cap. Only one drill runs on a server at a time. Each drill first starts a small container with the fixed name `slipway-drill-claim`. Docker gives a name to one container only, so this is a lock across repos. A drill waits up to 20 minutes for it, then it fails. The claim ends by itself after an hour, longer than a drill job can run, so a dead runner blocks the others for an hour at most.
 

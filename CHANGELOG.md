@@ -95,6 +95,8 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - A string, a quoted name or a comment could hide a new rule from the rollback guard, and `SET NOT NULL` on a new table was refused. The guard reads them as Postgres does now. It allows a foreign key from a new table to an existing one. [docs/design.md](docs/design.md#schema-changes-ship-in-two-releases) states what that can break.
 - The backup image build retries a failed download.
 - Two drills that started together could both start a scratch Postgres, and a drill could remove the running one of another environment.
+- A drill passed when its cleanup failed, and a cancelled drill left its network. A failed cleanup turns a passed drill red now.
+- A retry could deploy an image without an SBOM when the first run stopped between the two attestations. The retry adds the SBOM now, and every deploy with `attest: true` needs a verified one.
 - The smoke test went on when it could not remove its container.
 - The log masks the registry token of the image lookup.
 - [docs/restore.md](docs/restore.md) runs Kamal from the app repo again after `scripts/app-database.sh`, and has its own retry steps for a server that is gone.
