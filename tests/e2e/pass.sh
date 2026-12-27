@@ -153,8 +153,9 @@ deploy() ( # deploy APP SHA FIRST_DEPLOY [unlabeled]
   git checkout -q "$2"
   export DEPLOY_SHA="$2" FIRST_DEPLOY="$3" APP_PORT=3000 DEFAULT_BRANCH=main
   export GITHUB_SERVER_URL=https://git.e2e.test GITHUB_REPOSITORY="e2e/$1"
+  export GITHUB_REPOSITORY_OWNER=e2e REGISTRY="$REG"
   step deploy "Check the inputs"
-  step deploy "Check that app is the Kamal service name"
+  step deploy "Check the service and the image in config/deploy.yml"
   step deploy "Check that the commit is on the default branch"
   step deploy "Skip if production already runs a newer commit"
   if grep -qx skip=true "$GITHUB_OUTPUT"; then echo SKIPPED; exit 0; fi
@@ -190,7 +191,7 @@ drill() ( # drill APP
   set -e
   start_job "$1"
   export HOST=prod-1 SSH_USER=deploy SCRATCH_IMAGE="$PG_IMAGE" SCRATCH_MEMORY=512m SCRATCH_CPUS=1
-  export MAX_DUMP_AGE_HOURS=26 GITHUB_RUN_ID="$RANDOM" GITHUB_RUN_ATTEMPT=1
+  export MAX_DUMP_AGE_HOURS=26 GITHUB_RUN_ID="$RANDOM" GITHUB_RUN_ATTEMPT=1 OWNER="e2e/$1/prod"
   step restore-drill "Check the inputs"
   AGE_IDENTITY="$(grep '^AGE-SECRET-KEY' "/w/keys/$1-age.txt")"
   export AGE_IDENTITY

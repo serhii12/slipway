@@ -96,6 +96,8 @@ for gap in $'\n' $'\r' ' ' $'\t'; do
 done
 refused "has no sslmode=require" shop DATABASE_URL="${good%\?*}?sslmode=disable"
 accepted shop DATABASE_URL="$good&connection_limit=5&schema=public"
+# node-postgres needs the first parameter. libpq never sees this URL.
+accepted shop DATABASE_URL="${good%\?*}?uselibpqcompat=true&sslmode=require"
 pass "refuses a query parameter that replaces the host, port, user, database or sslmode"
 
 for bad in 60 1d -1 1.5s 60S 99999999s "1s'; DROP ROLE x; --"; do
