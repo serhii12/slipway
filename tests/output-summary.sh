@@ -97,7 +97,8 @@ for input in '' "$SECRET" "[\"$SECRET\"]" "{\"a\": \"$SECRET\"" "{} {\"a\": \"$S
   printf '%s' "$input" >"$WORK/outputs"
   if bash "$SCRIPT" <"$WORK/outputs" >"$WORK/out" 2>"$WORK/err"; then fail "$NAME: passed: $input"; fi
   [ ! -s "$WORK/out" ] || fail "$NAME: printed something"
-  if grep -q "$SECRET" "$WORK/err"; then fail "$NAME: printed the marker"; fi
+  # An error of jq can quote the input, so only the message of the script may show.
+  [ "$(cat "$WORK/err")" = "The input is not the JSON of tofu output." ] || fail "$NAME: another error: $(cat "$WORK/err")"
 done
 pass "refuses $NAME"
 
