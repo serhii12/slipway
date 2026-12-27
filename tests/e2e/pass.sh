@@ -147,7 +147,7 @@ start_job() { # start_job APP: the env of a fresh job
   GITHUB_ENV="$(mktemp)" GITHUB_OUTPUT="$(mktemp)" RUNNER_TEMP="$(mktemp -d)"
   export GITHUB_ENV GITHUB_OUTPUT RUNNER_TEMP APP="$1" APP_DIR=. APP_URL="https://$1.e2e.test"
 }
-deploy() ( # deploy APP SHA FIRST_DEPLOY [unlabeled]
+deploy() ( # deploy APP SHA FIRST_DEPLOY [unlabeled|maintenance]
   set -e
   start_job "$1"
   git checkout -q "$2"
@@ -172,6 +172,10 @@ deploy() ( # deploy APP SHA FIRST_DEPLOY [unlabeled]
   step deploy "Smoke-test the exact image"
   step deploy "Push the tested image"
   with_env "$1" step deploy "Deploy the tested image"
+  if [ "${4:-}" = maintenance ]; then
+    [ "$(code "$1")" = 503 ]
+    with_env "$1" kamal app live
+  fi
   step deploy "Prove the SHA is live on the public URL"
 )
 rollback() ( # rollback APP SHA
@@ -228,8 +232,9 @@ ALTER DATABASE "$DB" RENAME TO "${DB}_old";
 ALTER DATABASE "${DB}_restore" RENAME TO "$DB";
 SQL
   with_env "$APP" /slipway/scripts/app-database.sh "$APP"
-  with_env "$APP" kamal app boot --version="$sha"
-  with_env "$APP" kamal app live
+  # The runner builds with its own Docker, not with the one of the server.
+  unset DOCKER_HOST
+  deploy "$APP" "$sha" true maintenance
 )
 
 # --- The pass.

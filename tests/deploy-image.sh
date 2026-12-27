@@ -380,7 +380,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = b'{"sha":"%s"}' % sys.argv[1].encode()
         moved = path in ("/moved/up", "/movedversion/version.json")
         path = path.removeprefix("/movedversion").removeprefix("/moved")
-        self.send_response(302 if moved else 200)
+        self.send_response(503 if path.startswith("/down") else 302 if moved else 200)
         short = (cut and path == "/up") or (cut_version and path == "/version.json")
         self.send_header("Content-Length", str(len(body) + (50 if short else 0)))
         self.end_headers()
@@ -419,6 +419,11 @@ for bad in badversion movedversion; do
 done
 says 'HTTP 302'
 APP_URL="$APP_URL/movedversion" FIRST_DEPLOY=true step "$TIP" || fail "a first deploy needs no live version"
+# docs/restore.md deploys behind the maintenance page, which answers 503.
+if APP_URL="$APP_URL/down" FIRST_DEPLOY=false step "$TIP"; then fail "read a live version from a maintenance page"; fi
+says 'HTTP 503'
+APP_URL="$APP_URL/down" FIRST_DEPLOY=true step "$TIP" || fail "first_deploy does not get past a maintenance page"
+if output skip=true; then fail "a deploy behind a maintenance page was skipped"; fi
 pass "the read of the live version needs a complete 200"
 
 # kamal_says SERVICE IMAGE

@@ -66,9 +66,10 @@ on:
         default: ""
       first_deploy:
         description: >-
-          Set true only for the first deploy of an app, or its first deploy onto
-          a replaced server, when /version.json cannot answer yet. Otherwise a
-          deploy stops when it cannot read the live SHA.
+          Set true only for the first deploy of an app, its first deploy onto a
+          replaced server, or the deploy at the end of a restore, when
+          /version.json cannot answer. Otherwise a deploy stops when it cannot
+          read the live SHA.
         type: boolean
         default: false
 
@@ -256,7 +257,7 @@ jobs:
               echo "::notice::first_deploy is true and $APP_URL/version.json does not answer with a 200. Deploying."
               exit 0
             fi
-            echo "::error::Cannot read $APP_URL/version.json (HTTP ${status:-000}), so this run cannot prove that $DEPLOY_SHA is not older than the live commit. Fix the app or app_url. For the first deploy of an app or onto a replaced server only, set first_deploy: true."
+            echo "::error::Cannot read $APP_URL/version.json (HTTP ${status:-000}), so this run cannot prove that $DEPLOY_SHA is not older than the live commit. Fix the app or app_url. For the first deploy of an app or onto a replaced server, or at the end of a restore only, set first_deploy: true."
             exit 1
           fi
           live="$(jq -r '.sha // empty' "$file" 2>/dev/null || true)"
