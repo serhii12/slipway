@@ -209,7 +209,7 @@ Do these steps for each new app, in its own repo. The app must already serve `GE
     DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>
     ```
 
-17. From the service repo, boot the backup accessory once with Kamal 2.13.0. Kamal logs in to GHCR on the server before each boot, so it needs a token with `read:packages`. Log out after the boot, so that no long-lived token stays on the server.
+17. From the service repo, boot the backup accessory once with Kamal 2.13.0. Kamal logs in to GHCR on the server before each boot, so it needs a token with `read:packages`. Log out after the boot, so that no long-lived token stays on the server. If the app comes back after a retirement, do not boot. Follow [docs/retire-an-app.md](docs/retire-an-app.md#bring-an-app-back-under-the-same-name).
 
     ```sh
     gh auth refresh -s read:packages

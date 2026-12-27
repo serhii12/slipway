@@ -143,7 +143,7 @@ Do not remove the app from `apps.auto.tfvars.json` to cut off its CI. That delet
 1. In Cloudflare, create a new R2 token with Object Read & Write on the bucket `<prefix>-<app>` only.
 2. Update both `RCLONE_CONFIG_R2_*` values in the Infisical project `<app>`.
 3. Reboot the backup accessory of that app as in the database procedure, step 5.
-4. Run the backup once by hand: `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`. The setting skips the nightly start delay.
+4. Run the backup once by hand: `ssh deploy@<server> docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`. The setting skips the nightly start delay. It must end without an error, and the backup check in Healthchecks.io must show the ping. If not, stop and keep the old token.
 5. Delete the old token in Cloudflare.
 
 ### The age identity

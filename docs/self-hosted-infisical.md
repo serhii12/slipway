@@ -93,18 +93,180 @@ Infisical encrypts secret values with `ENCRYPTION_KEY` before they reach Postgre
 - the age private key of the Infisical backups
 - the R2 token of the bucket `<prefix>-infisical`
 - `POSTGRES_PASSWORD` and the backup role password
+- both Healthchecks.io ping URLs
 - `TF_VAR_state_passphrase` of the infra repo. Without it, nobody can read the OpenTofu state while Infisical is down.
 
 Redis holds the job queue, locks and cache [10]. Slipway uses no secret syncs, rotations or webhooks, so an empty Redis after a restore loses no job that Slipway needs. Hetzner's whole-disk backup covers the Redis data folder too.
 
 ## Restore Infisical
 
-Use this procedure for the monthly drill and after a loss. The restore drill workflow cannot run for Infisical, because it reads the age key from Infisical.
+The restore drill workflow cannot run for Infisical, because it reads the age key from Infisical. So a person runs the drill.
 
-1. On a machine on the tailnet, read the age private key from your password manager into a shell variable.
-2. Restore the newest dump into a scratch database, as in [restore.md](restore.md), steps 3 to 8. Use `infisical-backup` as the backup container and `infisical-db` as the database container. Add `-U infisical` to each `psql` and `pg_restore`, because the superuser of `infisical-db` is `infisical`. Compare the receipt.
-3. For a real loss: boot a new `infisical-db`, restore the dump into the database `infisical`, then boot `infisical-server` with the same `ENCRYPTION_KEY` and `AUTH_SECRET`.
-4. Sign in and open one secret. A wrong `ENCRYPTION_KEY` shows here first.
+| Situation | Section |
+|---|---|
+| Monthly drill | [Drill the Infisical backup](#drill-the-infisical-backup) |
+| The server is new and its database is empty | [Restore Infisical on an empty server](#restore-infisical-on-an-empty-server) |
+| The server runs, but its database is damaged | Stop and ask the owner. No runbook covers this yet. Do not use the empty-server steps |
+
+The database, its owner and its superuser are all named `infisical`. The container is `infisical-db`. There is no `infisical_owner` role.
+
+### Drill the Infisical backup
+
+This needs the running `infisical-backup` container. It restores into a scratch database and leaves the live one alone.
+
+1. On a machine on the tailnet, set the values. Paste the age private key from your password manager at the prompt.
+
+   ```sh
+   APP=infisical DB=infisical OWNER=infisical
+   export DOCKER_HOST="ssh://deploy@<server>"
+   printf 'age private key: '; read -rs AGE_IDENTITY; echo
+   ```
+
+2. Do steps 3 to 8 of [restore.md](restore.md#procedure). In each command, write `infisical-db` for `platform-db`, and `-U infisical` after each `psql` and `pg_restore`. Do not go on to step 9.
+3. Drop the scratch database. Check the name first. It ends in `_restore`.
+
+   ```sh
+   docker exec infisical-db psql -X -U infisical -d postgres -c 'DROP DATABASE infisical_restore'
+   ```
+
+4. Delete `expected.txt` and `restored.txt`. Close the shell.
+
+### Restore Infisical on an empty server
+
+Use this after [host-replacement.md](host-replacement.md#replace-the-server-of-a-self-hosted-infisical) made a new server. Infisical is down, so it can hand out no secret. Every value comes from the owner's offline copy, the password manager in [Backups](#backups).
+
+The dump comes through a one-off container of the backup image. It needs only the R2 token, and it runs `sleep` in place of the scheduler. The `infisical-backup` accessory could list the dumps too, but it starts the nightly schedule. A run before the restore finds no migrations table, fails and sends a false alarm. So the accessory boots last.
+
+1. Stop and ask the owner before you start. Say which dump you want to restore. Everything written after that dump is lost.
+2. Check that the owner's offline copy holds every value in the list under [Backups](#backups). If one is missing, stop.
+3. On a machine on the tailnet, in `infisical/` of the infra repo, start a new shell. The machine needs `docker`, `age` and `kamal`. Put the values from the offline copy in the shell as in step 6 of [Set it up](#set-it-up). Do not make new values. A new `ENCRYPTION_KEY` cannot read the old secrets.
+
+   ```sh
+   export ENCRYPTION_KEY='<ENCRYPTION_KEY>' AUTH_SECRET='<AUTH_SECRET>'
+   export POSTGRES_PASSWORD='<POSTGRES_PASSWORD>'
+   export DB_CONNECTION_URI='postgres://infisical:<POSTGRES_PASSWORD>@infisical-db:5432/infisical'
+   export BACKUP_DATABASE_URL='postgres://infisical_backup:<backup password>@infisical-db:5432/infisical'
+   export RCLONE_CONFIG_R2_ACCESS_KEY_ID='<R2 access key ID>'
+   export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY='<R2 secret access key>'
+   export HC_PING_URL='<backup ping URL>' HC_DRILL_URL='<drill ping URL>'
+   export KAMAL_REGISTRY_PASSWORD="$(gh auth token)"
+   ```
+
+4. Paste the age private key at the prompt. Do not write it to a file.
+
+   ```sh
+   printf 'age private key: '; read -rs AGE_IDENTITY; echo
+   ```
+
+5. Boot the database and Redis only. Do not boot `server` yet. Infisical would make its own tables, and the restore would fail.
+
+   ```sh
+   kamal accessory boot db
+   kamal accessory boot redis
+   ```
+
+6. Pull the backup image on the server. Use the `image` of `backup` in `config/deploy.yml`, with its tag and digest. Kamal logged the server in to GHCR in step 5.
+
+   ```sh
+   BACKUP_IMAGE='<image of backup in config/deploy.yml>'
+   ssh deploy@<server> docker pull "$BACKUP_IMAGE"
+   ```
+
+7. Start the one-off container. `-e NAME` without a value takes the value from your shell, so no secret is in a command line. The other values are those of `backup` in `config/deploy.yml`.
+
+   ```sh
+   export DOCKER_HOST="ssh://deploy@<server>"
+   docker run -d --rm --name infisical-restore --memory 128m --entrypoint sleep \
+     -e R2_BUCKET='<R2_BUCKET>' \
+     -e RCLONE_CONFIG_R2_TYPE=s3 -e RCLONE_CONFIG_R2_PROVIDER=Cloudflare \
+     -e RCLONE_CONFIG_R2_ENDPOINT='https://<backup-account-id>.r2.cloudflarestorage.com' \
+     -e RCLONE_CONFIG_R2_REGION=auto -e RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true \
+     -e RCLONE_CONFIG_R2_ACCESS_KEY_ID -e RCLONE_CONFIG_R2_SECRET_ACCESS_KEY \
+     "$BACKUP_IMAGE" infinity
+   ```
+
+8. List the newest dumps with the time when R2 stored each one.
+
+   ```sh
+   docker exec infisical-restore sh -c 'rclone lsf --use-server-modtime --format tp --include "*.dump.age" "r2:$R2_BUCKET/infisical/"' | sort | tail -n 5
+   ```
+
+9. Pick the dump. Its name is the part after the `;`. It must match its upload time within a few hours. If it does not, something other than `backup.sh` wrote it. Set `KEY` to its name without `.dump.age`.
+
+   ```sh
+   KEY=<stamp>
+   ```
+
+10. Check that the new database is ready and empty. The first command must say "accepting connections". The second must print `0`. If it prints another number, stop. This is not an empty server.
+
+    ```sh
+    docker exec infisical-db pg_isready -h 127.0.0.1 -U infisical
+    docker exec infisical-db psql -XAt -U infisical -d infisical -c 'SELECT count(*) FROM pg_stat_user_tables'
+    ```
+
+11. Stream the dump through your machine into the database `infisical`. The plaintext exists only in the pipe. A failed restore leaves the database empty, because it is one transaction.
+
+    ```sh
+    docker exec infisical-restore sh -c "rclone cat \"r2:\$R2_BUCKET/infisical/$KEY.dump.age\"" \
+      | age -d -i <(printf '%s\n' "$AGE_IDENTITY") \
+      | docker exec -i infisical-db pg_restore -U infisical -d infisical \
+          --no-owner --no-privileges --single-transaction
+    ```
+
+12. Compute a receipt of the restored database, and get the stored one.
+
+    ```sh
+    docker exec infisical-restore sh -c 'cat /migration.sql; sed "/^.ir /d" /receipt.sql' \
+      | docker exec -i infisical-db psql -U infisical -d infisical -XAt -v ON_ERROR_STOP=1 \
+          -v mschema=public -v mtable=infisical_migrations -v mcol=id -f - >restored.txt
+    docker exec infisical-restore sh -c "rclone cat \"r2:\$R2_BUCKET/infisical/$KEY.receipt.txt\"" >expected.txt
+    ```
+
+13. Compare the receipts. They must match exactly, and the `migration=` line must have a value.
+
+    ```sh
+    grep '^migration=.' expected.txt && diff expected.txt restored.txt && echo "receipt matches"
+    ```
+
+    If you do not see "receipt matches", stop and ask the owner. Do not boot Infisical on this database.
+
+14. Remove the one-off container and the two files. The container holds the R2 token.
+
+    ```sh
+    docker rm -f infisical-restore
+    rm expected.txt restored.txt
+    unset DOCKER_HOST AGE_IDENTITY
+    ```
+
+15. Make the read-only backup role. A dump holds no roles.
+
+    ```sh
+    printf "CREATE ROLE infisical_backup LOGIN PASSWORD '%s' IN ROLE pg_read_all_data;\n" '<backup password>' \
+      | ssh deploy@<server> docker exec -i infisical-db psql -X -q -U infisical -d infisical
+    ```
+
+16. Boot Infisical. Then publish it on the tailnet.
+
+    ```sh
+    kamal accessory boot server
+    ssh root@<server> tailscale serve --bg 8080
+    ```
+
+17. Open `https://<server>.<tailnet>.ts.net`. Sign in and open one secret. A wrong `ENCRYPTION_KEY` shows here first. If the secret does not open, stop. Do not go on to the backup.
+18. Boot the scheduled backup, then log out of GHCR.
+
+    ```sh
+    kamal accessory boot backup
+    kamal registry logout
+    ```
+
+19. Run one backup by hand. It must end without an error, and the check in Healthchecks.io must show the ping.
+
+    ```sh
+    ssh deploy@<server> docker exec -e BACKUP_JITTER_SECONDS=0 infisical-backup /backup.sh
+    ```
+
+20. Close the shell. If you came from [host-replacement.md](host-replacement.md#replace-the-server-of-a-self-hosted-infisical), go on with step 13 there.
 
 ## Upgrades
 
@@ -117,7 +279,7 @@ Infisical releases often [14]. Move the pin only to a release that is at least 7
 5. Read the logs: `kamal accessory logs server --lines 200`. Sign in and read one secret.
 6. Run one deploy workflow and one plan.
 
-Do not run an older Infisical on a database that a newer one migrated. To go back, restore the dump from step 1 and boot the older image [11].
+Do not run an older Infisical on a database that a newer one migrated. To go back, you need the dump from step 1 and the older image [11]. That replaces a live database, so stop and ask the owner first.
 
 Postgres and Redis upgrades follow the same steps. A Postgres major upgrade also changes the backup image, so it is a planned migration, as for the apps.
 

@@ -30,7 +30,7 @@ No step here has run against a live account yet. Each step that changes somethin
 
 6. Look at the auth keys and devices once more. Remove what appeared since step 4. Not run live.
 
-7. In Cloudflare, delete the app's R2 token if it may have leaked. The nightly backup fails until the app has a new token. A thief with the token can read and add dumps. The bucket lock keeps each dump for 35 days, and that token cannot change the lock. Not run live.
+7. In Cloudflare, delete the app's R2 token if it may have leaked. The nightly backup fails until the app has a new token. A thief with the token can read and add dumps. The bucket lock keeps each dump for 35 days, and that token cannot change the lock. When the app gets a new token, follow [The R2 backup token](secret-rotation.md#the-r2-backup-token), because the backup container keeps the old one until a reboot. Not run live.
 
 8. List what the CI could reach, and treat all of it as leaked.
    - Every secret in the Infisical projects `<app>` and `<app>-drill`. Rotate them with [secret-rotation.md](secret-rotation.md). The Cloudflare origin certificate can be shared with other apps of the zone.
@@ -114,5 +114,29 @@ The bucket still exists, so OpenTofu cannot create it. Import it first. The Clou
 
    Then compare the allowed actions in the repo settings with those of another service repo.
 
-6. Resume the app's checks in Healthchecks.io and UptimeRobot. The retirement paused them. UptimeRobot reports the app as down until the first deploy is live. Not run live.
-7. Go on with the README, "Adopt Slipway in a new service", from step 6. Skip what you kept. Do steps 5 and 6 above before its first deploy, step 18.
+6. Make a new R2 token with Object Read & Write on the bucket `<prefix>-<app>` only. Put both `RCLONE_CONFIG_R2_*` values in the Infisical project `<app>`. Make the two Infisical identities again, as in README steps 10 and 11. Not run live.
+7. In the service repo, turn GitHub Actions on again. The retirement turned it off, and nothing else turns it on. Not run live.
+
+   ```sh
+   gh api -X PUT repos/<owner>/<service-repo>/actions/permissions -F enabled=true
+   ```
+
+   Then compare the allowed actions in the repo settings with those of another service repo.
+8. From the app repo, on a machine on the tailnet, reboot the backup accessory. It reads the new token only on reboot. `kamal accessory boot` skips a container that exists, so it does not help here. Not run live.
+
+   ```sh
+   export KAMAL_REGISTRY_PASSWORD="$(gh auth token)"
+   infisical run --env=prod --projectId=<id of project <app>> -- kamal accessory reboot backup
+   kamal registry logout
+   ```
+
+9. Run one backup by hand, then list the newest dump. Its time must be the time of this run. Not run live.
+
+   ```sh
+   ssh deploy@<server> docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh
+   ssh deploy@<server> "docker exec <app>-backup sh -c 'rclone lsf --use-server-modtime --format tp --include \"*.dump.age\" \"r2:\$R2_BUCKET/<app>/\"'" | sort | tail -n 5
+   ```
+
+   The backup check in Healthchecks.io must show a ping from this run. If the run failed or the ping is missing, stop. Keep the old token until the backup works.
+10. Resume the app's checks in Healthchecks.io and UptimeRobot. The retirement paused them. UptimeRobot reports the app as down until the first deploy is live. Only now is the backup monitoring restored. Not run live.
+11. Skip README steps 7 to 12, 16 and 17. The retirement kept them, or steps 6 and 8 above did them. Go on from step 13, the GitHub variables. Do steps 7 and 10 above before the first deploy, step 18.

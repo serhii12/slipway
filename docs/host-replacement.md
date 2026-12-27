@@ -27,7 +27,7 @@ The plan guard checks each named run. It refuses the run in these cases:
 - The server at that address has another name, or a `moved` block moves it in the same plan. Apply the move first, in a change of its own.
 - An `import` block brings the server in with the same plan. Apply the import first, in a change of its own.
 - A replacement or a delete names a server that is still locked. If the server is also tainted, read [A tainted server](#a-tainted-server).
-- The new server would get another name than its address, or its cloud-init does not wait for the new key.
+- The new server would get another name than its address, or its cloud-init does not wait for the new key. A rename of an existing server is refused too.
 - The plan also deletes a leftover server of an interrupted replacement. OpenTofu calls it `deposed`. Check that server by hand in the Hetzner console.
 
 No input allows a change of `public_net`, `iso` or `rescue` on an existing server. The provider powers the server off or resets it for that.
@@ -37,6 +37,24 @@ So change one server at a time, and finish one step before you merge the next. A
 A named run that passes says what it does, in the log and in the job summary. It gives the Hetzner ID of the server, for example "replace_server=prod-1 deletes server ID 99 and its disk, and creates a new server". Compare that ID with the one in the Hetzner console.
 
 A manual run applies everything on `main` that is not live yet, not only the step that it names. Run it with `mode` set to `plan` first, and read the job summary and the plan. The apply makes its own plan after the approval, so approve it only when nothing changed since then.
+
+## Check the state of the server
+
+The steps depend on what exists at Hetzner now. Check it first, also when you think that you know.
+
+1. Open the production project in the Hetzner console and look for `<server>`.
+2. If it exists, look at its delete and rebuild protection. It is unlocked only when both are off.
+3. Find your case. If you are not sure, stop and ask the owner.
+
+| Case | Before the replacement | What the guard must print | After the replacement |
+|---|---|---|---|
+| (a) It exists and is locked | unlock it | `deletes server ID <id> and its disk, and creates a new server.` | lock the new server |
+| (b) It exists and is unlocked | skip the unlock | the same line as in (a) | lock the new server, if the code still says `delete_protection = false` |
+| (c) It is gone | skip the unlock. Do not add `delete_protection = false` | `creates the server. No server is deleted.` | nothing. The new server is locked from the start |
+
+A server that is gone cannot be unlocked. `unlock_server` finds 0 matching changes and refuses. `replace_server` works, and it also makes the new key.
+
+If `delete_protection = false` is already in the code of a server that is gone, the new server starts unlocked. Then lock it as in (b).
 
 ## Unlock a server
 
@@ -56,7 +74,7 @@ The unlock comes first, and the plan guard checks it. It refuses to replace or d
 
 ## Before you replace a server
 
-1. For each app on the server, take a fresh dump.
+1. For each app on the server, take a fresh dump. If the server is gone, use the newest dump in each bucket.
 
    ```sh
    ssh deploy@<server> docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh
@@ -70,19 +88,21 @@ The unlock comes first, and the plan guard checks it. It refuses to replace or d
 
 Do not use this for the server that runs the self-hosted Infisical. Step 4 cuts the workflow off from its own credentials. Use [Replace the server of a self-hosted Infisical](#replace-the-server-of-a-self-hosted-infisical).
 
-1. Unlock the server as in [Unlock a server](#unlock-a-server).
+1. Find your case in [Check the state of the server](#check-the-state-of-the-server). In case (a), unlock the server as in [Unlock a server](#unlock-a-server). In cases (b) and (c), go to step 2.
 
 2. In the infra repo, open Actions, then the `infra` workflow. Run it on `main` with `mode` set to `plan` and `replace_server` set to `<server>`.
 
-3. Read the job summary and the plan in the job log. Check the server ID in the Hetzner console and write it down. The plan must replace exactly one tailnet key and one server, and update the DNS records that point at the server. If it changes anything else, stop.
+3. Read the job summary and the plan in the job log. The plan must replace exactly one tailnet key, and update the DNS records that point at the server. If it changes anything else, stop.
+   - Cases (a) and (b): the plan must replace exactly one server. Check the server ID in the Hetzner console and write it down.
+   - Case (c): the plan must create exactly one server, and the summary must say "creates the server. No server is deleted." If it names a server ID, stop. The server still exists.
 
 4. In the Tailscale admin console, remove the old device `<server>`. If you skip this, the new server joins as `<server>-1`, and Kamal cannot find it. From now on, nobody reaches the old server over the tailnet.
 
-5. Run the workflow again on `main`, with `mode` set to `apply` and the same `replace_server`. If the environment `infra-apply` requires a reviewer, approve the run.
+5. Stop and ask the owner before the apply. Then run the workflow again on `main`, with `mode` set to `apply` and the same `replace_server`. If the environment `infra-apply` requires a reviewer, approve the run.
 
    If the apply fails, do not run it again yet. Use [Retry a failed replacement](#retry-a-failed-replacement).
 
-6. Lock the new server. Open a pull request that removes `delete_protection = false` and merge it. The normal apply of that push turns the protection on. You do not have to wait for it.
+6. Lock the new server, if `main` still has `delete_protection = false` for it. If not, skip this step. Open a pull request that removes `delete_protection = false` and merge it. The normal apply of that push turns the protection on. You do not have to wait for it.
 
 7. Wait until the server answers on the tailnet. First boot takes a few minutes.
 
@@ -151,12 +171,25 @@ This is rare. Two servers are gone, but their tailnet keys are still in the stat
    tofu plan -out=tfplan \
      -replace='module.server["<server 1>"].tailscale_tailnet_key.this' \
      -replace='module.server["<server 2>"].tailscale_tailnet_key.this'
+   ```
+
+4. Read the plan. It must create both servers and delete none.
+5. Run the guard with no server name.
+
+   ```sh
    tofu show -json tfplan | <slipway checkout>/scripts/plan-guard.sh
    ```
 
-4. Read the plan. It must create both servers and delete none. If the guard refuses it, stop.
-5. In the Tailscale admin console, remove the old devices of both servers. Then run `tofu apply tfplan`.
-6. For each server, go on with step 6 of [Replace a server](#replace-a-server).
+6. Read its output. It must say "The plan harms no protected resource that was not named." If it says "Plan refused", stop. Do not apply the plan.
+7. In the Tailscale admin console, remove the old devices of both servers.
+8. Apply the plan that you checked.
+
+   ```sh
+   tofu apply tfplan
+   ```
+
+9. For each server, go on with step 6 of [Replace a server](#replace-a-server).
+10. Delete `tfplan`, close the shell, and delete the Tailscale API key if you made one. Close the issue with the plan log.
 
 ## A tainted server
 
@@ -176,7 +209,8 @@ WARNING: Do not turn the protection off in the Hetzner console to get past the g
    ```
 
 5. Close the shell. Run the `infra` workflow on `main` with `mode` set to `plan`. It must not replace the server any more.
-6. If the server is healthy, you are done. If you still want to replace it, start at [Unlock a server](#unlock-a-server).
+6. If the server is healthy, keep it. If you still want to replace it, start at [Check the state of the server](#check-the-state-of-the-server).
+7. Delete the Tailscale API key if you made one. Close the issue with the plan log.
 
 A tainted server that is already unlocked can go through `replace_server`. That deletes its disk. If the server is healthy, use the steps above instead.
 
@@ -185,39 +219,32 @@ A tainted server that is already unlocked can go through `replace_server`. That 
 The infra workflow reads its credentials from Infisical on this server. When the old device leaves the tailnet, the next run cannot fetch them. So the replacement runs from a laptop, with credentials that do not depend on this server.
 
 1. Stop and ask the owner before you start. No workflow can deploy, roll back or plan until Infisical is back.
-2. Take a fresh dump of Infisical. If the server is gone already, use the last one in the bucket.
+2. Find your case in [Check the state of the server](#check-the-state-of-the-server).
+3. In cases (a) and (b), take a fresh dump of Infisical. In case (c), or if the server does not answer, use the newest dump in the bucket.
 
    ```sh
    ssh deploy@<server> docker exec -e BACKUP_JITTER_SECONDS=0 infisical-backup /backup.sh
    ```
 
-3. Check that your password manager holds every value in the list under [Backups](self-hosted-infisical.md#backups). Without `ENCRYPTION_KEY`, the dump gives no secret back.
-4. Unlock the server as in [Unlock a server](#unlock-a-server), while Infisical still runs. If it does not run, use step 5 of [Break glass](#break-glass) after step 7 below.
-5. Do steps 1 and 2 of [Break glass](#break-glass).
-6. Start a new shell and set the apply credentials in it. Do not use `infisical run`. Take the values from your password manager, or make new provider tokens by hand. Set `HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `TF_VAR_state_passphrase` and `TAILSCALE_API_KEY`. Set `GITHUB_TOKEN` if OpenTofu manages repo rules. Set every other `TF_VAR_` value of the project `slipway-infra-apply` too, or the plan removes what it configures.
-7. Prepare the folder:
+4. Check that your password manager holds every value in the list under [Backups](self-hosted-infisical.md#backups). Without `ENCRYPTION_KEY`, the dump gives no secret back.
+5. In case (a), if Infisical still runs, unlock the server now as in [Unlock a server](#unlock-a-server). If it does not run, step 9 unlocks it. In cases (b) and (c), go to step 6.
+6. Do steps 1 and 2 of [Break glass](#break-glass).
+7. Start a new shell and set the apply credentials in it. Do not use `infisical run`. Take the values from your password manager, or make new provider tokens by hand. Set `HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `TF_VAR_state_passphrase` and `TAILSCALE_API_KEY`. Set `GITHUB_TOKEN` if OpenTofu manages repo rules. Set every other `TF_VAR_` value of the project `slipway-infra-apply` too, or the plan removes what it configures.
+8. Prepare the folder:
 
    ```sh
    tofu init -lockfile=readonly -backend-config=backend.hcl
    ```
 
-8. Plan and check. This proves that the credentials work while the old server is still there.
-
-   ```sh
-   tofu plan -out=tfplan \
-     -replace='module.server["<server>"].tailscale_tailnet_key.this' \
-     -replace='module.server["<server>"].hcloud_server.this'
-   tofu show -json tfplan | REPLACE_SERVER=<server> <slipway checkout>/scripts/plan-guard.sh
-   ```
-
-   Compare the server ID that the guard prints with the Hetzner console. If the guard refuses the plan, or if the plan changes anything else, stop.
-
-9. Only now, in the Tailscale admin console, remove the old device `<server>`.
-10. Run `tofu apply tfplan`. If it fails, make the plan of step 8 again and read it as in [Retry a failed replacement](#retry-a-failed-replacement). Run each plan and apply in this shell, not in the workflow.
+9. If the server is still locked, do [Unlock by hand](#unlock-by-hand). In case (c), do not.
+10. Do [Replace by hand](#replace-by-hand). Its plan proves that the credentials work while the old server is still there. If the apply fails, make the plan again and read it as in [Retry a failed replacement](#retry-a-failed-replacement). Run each plan and apply in this shell, not in the workflow.
 11. Wait for the server and check cloud-init, as in steps 7 and 8 of [Replace a server](#replace-a-server).
-12. Recover Infisical with [self-hosted-infisical.md](self-hosted-infisical.md). From `infisical/`, set the values as in step 6 of "Set it up". Boot `db` and `redis` and make the backup role as in step 7. Restore the dump as in "Restore Infisical". Then boot `server` and `backup`, and run `tailscale serve` as in steps 8 and 9.
-13. If you unlocked the server by hand, undo your edit of `terraform.tfvars`. Sign in and open one secret. Run the `infra` workflow with `mode` set to `plan`. It must read its credentials. It may show only that the server gets locked, if you unlocked it by hand.
-14. Lock the new server. Open a pull request that removes `delete_protection = false` and merge it. If you unlocked it by hand, run the workflow with `mode` set to `apply` and no server name instead.
+12. Recover Infisical with [Restore Infisical on an empty server](self-hosted-infisical.md#restore-infisical-on-an-empty-server).
+13. If you unlocked the server by hand, undo your edit of `terraform.tfvars`. Run the `infra` workflow with `mode` set to `plan`. It must read its credentials. It may show only that the server gets locked, if you unlocked it by hand.
+14. Lock the new server.
+    - You unlocked it with a pull request: open a pull request that removes `delete_protection = false` and merge it.
+    - You unlocked it by hand: run the workflow with `mode` set to `apply` and no server name.
+    - Cases (b) and (c): if `main` has `delete_protection = false` for the server, remove it with a pull request. If not, the new server is locked already.
 15. Delete `tfplan`, close the shell, and delete the Tailscale API key and every token that you made for this. Close the issue with the plan log.
 
 ## Resize a server
@@ -291,32 +318,92 @@ Use this only when GitHub Actions cannot run and a server must be replaced now, 
    tofu init -lockfile=readonly -backend-config=backend.hcl
    ```
 
-5. Unlock the server. Set `delete_protection = false` for it in `terraform.tfvars`. Do not commit that. Plan, check and apply:
+5. Find your case in [Check the state of the server](#check-the-state-of-the-server), then do only these sections, in this order:
+   - (a) It exists and is locked: [Unlock by hand](#unlock-by-hand), [Replace by hand](#replace-by-hand), [Lock by hand](#lock-by-hand).
+   - (b) It exists and is unlocked: [Replace by hand](#replace-by-hand). Then [Lock by hand](#lock-by-hand), if `terraform.tfvars` has `delete_protection = false` for it.
+   - (c) It is gone: [Replace by hand](#replace-by-hand) only. Leave the protection on in `terraform.tfvars`.
+6. Delete `tfplan` and close the shell. Go on with step 7 of [Replace a server](#replace-a-server).
+7. When GitHub Actions runs again, run the infra workflow with `mode` set to `plan`. It must show no change. Delete the Tailscale API key if you made one. Close the issue with the plan log.
+
+If the server runs your self-hosted Infisical, `infisical run` cannot help you. Use [Replace the server of a self-hosted Infisical](#replace-the-server-of-a-self-hosted-infisical).
+
+The shell does not stop when the guard refuses a plan. So paste one block at a time, and never paste the guard and the apply together.
+
+### Unlock by hand
+
+Only for a server that exists and is locked.
+
+1. Set `delete_protection = false` for the server in `terraform.tfvars`. Do not commit that.
+2. Plan, and read the plan. It must update that server only.
 
    ```sh
    tofu plan -out=tfplan
+   ```
+
+3. Run the guard.
+
+   ```sh
    tofu show -json tfplan | UNLOCK_SERVER=<server> <slipway checkout>/scripts/plan-guard.sh
+   ```
+
+4. Read its output. It must say that `unlock_server=<server>` turns off the protection, with the server ID from the Hetzner console. If it says "Plan refused", stop. Do not apply the plan.
+5. Apply the plan that you checked.
+
+   ```sh
    tofu apply tfplan
    ```
 
-   Read the plan before you apply. If the guard refuses it, stop.
+### Replace by hand
 
-6. In the Tailscale admin console, remove the old device `<server>`.
-7. Replace the server with the same three steps:
+1. Plan a new key and a new server. The same command works when the server is gone.
 
    ```sh
    tofu plan -out=tfplan \
      -replace='module.server["<server>"].tailscale_tailnet_key.this' \
      -replace='module.server["<server>"].hcloud_server.this'
+   ```
+
+2. Read the plan. It must replace one tailnet key, replace or create one server, and update the DNS records that point at the server. If it changes anything else, stop.
+3. Run the guard.
+
+   ```sh
    tofu show -json tfplan | REPLACE_SERVER=<server> <slipway checkout>/scripts/plan-guard.sh
+   ```
+
+4. Read its output. If it says "Plan refused", stop. Do not apply the plan.
+   - Cases (a) and (b): it must say "deletes server ID <id> and its disk, and creates a new server." Compare the ID with the Hetzner console and write it down.
+   - Case (c): it must say "creates the server. No server is deleted." If it names a server ID, stop. The server still exists.
+5. Stop and ask the owner before you go on. The next steps cut off the old server and delete its disk.
+6. In the Tailscale admin console, remove the old device `<server>`.
+7. Apply the plan that you checked.
+
+   ```sh
    tofu apply tfplan
    ```
 
-8. Lock the new server. Undo your edit of `terraform.tfvars`, then run `tofu plan -out=tfplan` and `tofu apply tfplan`. Delete `tfplan` and close the shell.
-9. Go on with step 7 of [Replace a server](#replace-a-server).
-10. When GitHub Actions runs again, run the infra workflow with `mode` set to `plan`. It must show no change. Close the issue with the plan log.
+### Lock by hand
 
-If the server runs your self-hosted Infisical, `infisical run` cannot help you. Use [Replace the server of a self-hosted Infisical](#replace-the-server-of-a-self-hosted-infisical).
+Only when `terraform.tfvars` has `delete_protection = false` for the server.
+
+1. Remove `delete_protection = false` for the server from `terraform.tfvars`. If it is on `main` too, remove it there with a pull request.
+2. Plan, and read the plan. It must update that server only.
+
+   ```sh
+   tofu plan -out=tfplan
+   ```
+
+3. Run the guard with no server name.
+
+   ```sh
+   tofu show -json tfplan | <slipway checkout>/scripts/plan-guard.sh
+   ```
+
+4. Read its output. It must say "The plan harms no protected resource that was not named." If it says "Plan refused", stop. Do not apply the plan.
+5. Apply the plan that you checked.
+
+   ```sh
+   tofu apply tfplan
+   ```
 
 ## Notes
 

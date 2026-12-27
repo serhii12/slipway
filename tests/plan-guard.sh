@@ -34,7 +34,7 @@ update() {
 }
 # server_update NAME CHANGED [AFTER_UNKNOWN]: CHANGED goes over a locked server with backups.
 NET='[{"ipv4":0,"ipv4_enabled":true,"ipv6":0,"ipv6_enabled":true}]'
-SERVER='{"id":"99","delete_protection":true,"rebuild_protection":true,"backups":true,"server_type":"cpx22","iso":null,"rescue":null,"public_net":'"$NET"'}'
+SERVER='{"id":"99","name":"prod-1","delete_protection":true,"rebuild_protection":true,"backups":true,"server_type":"cpx22","iso":null,"rescue":null,"public_net":'"$NET"'}'
 OPEN='{"delete_protection":false,"rebuild_protection":false}'
 server_update() {
   update "module.server[\"$1\"].hcloud_server.this" hcloud_server "$(jq -cn "$SERVER + {name: \"$1\"}")" "$(jq -cn "$SERVER + {name: \"$1\"} + $2")" "${3:-"{}"}"
@@ -500,6 +500,27 @@ NAME="a new server whose name is unknown"
 for actions in "$NEW" "$SWAP"; do
   plan "$(server a "$actions" | jq -c 'del(.change.after.name) | .change.after_unknown.name = true')" "$(key a "$SWAP")" | REPLACE=a refused "name is unknown until apply"
 done
+NAME="an update that gives a server another name than its address"
+renamed="$(plan "$(server_update prod-1 '{"name":"prod-2"}')")"
+kept="would no longer have the name in its address"
+refused "$kept" <<<"$renamed"
+EVENT=pull_request ARGS=--advisory refused "$kept" <<<"$renamed"
+UNLOCK=prod-1 refused "$kept" <<<"$renamed"
+RESIZE=prod-1 refused "$kept" <<<"$renamed"
+REPLACE=prod-1 refused "$kept" <<<"$renamed"
+DESTROY=prod-1 refused "$kept" <<<"$renamed"
+plan "$(server_update prod-1 '{"name":null}')" | refused "$kept"
+plan "$(server_update prod-1 "$(jq -cn "$OPEN"' + {name: "prod-2"}')")" | UNLOCK=prod-1 refused "$kept"
+plan "$(server_update prod-1 '{"name":"prod-2","server_type":"cpx32"}')" | RESIZE=prod-1 refused "$kept"
+NAME="a rename of a server outside the server module"
+plan "$(update hcloud_server.extra hcloud_server "$SERVER" "$(jq -cn "$SERVER"' + {name: "prod-2"}')")" | refused "$kept"
+NAME="an update that leaves the name of a server unknown"
+plan "$(server_update prod-1 '{}' '{"name":true}' | jq -c 'del(.change.after.name)')" | refused "name is unknown until apply"
+NAME="an update that gives a server the name in its address back"
+plan "$(server_update prod-1 '{}' | jq -c '.change.before.name = "prod-2"')" | allowed
+NAME="an update of the labels only"
+plan "$(server_update prod-1 '{"labels":{"a":"b"}}')" | allowed
+plan "$(update hcloud_server.extra hcloud_server "$SERVER" "$(jq -cn "$SERVER"' + {labels: {a: "b"}}')")" | allowed
 stale="does not wait for the new"
 NAME="a new server whose user_data is known before the new key exists"
 for actions in "$NEW" "$SWAP" "$SWAP2"; do
@@ -507,6 +528,23 @@ for actions in "$NEW" "$SWAP" "$SWAP2"; do
   plan "$(server a "$actions" | jq -c '.change.after_unknown.user_data = false')" "$(key a "$SWAP")" | REPLACE=a refused "$stale"
 done
 plan "$(server a "$NEW" | jq -c 'del(.change.after_unknown.user_data)')" "$(key a "$NEW")" | refused "$stale"
+
+# The advice to name the server must not hide a refusal that the named run meets again.
+NAME="a pull request for a replacement that the named run refuses for good"
+for actions in "$SWAP" "$SWAP2"; do
+  for newkey in '["no-op"]' "$SWAP"; do
+    plan "$(server a "$actions" | jq -c '.change.after.name = "b"')" "$(key a "$newkey")" | EVENT=pull_request ARGS=--advisory refused "$misnamed"
+    plan "$(server a "$actions" | jq -c 'del(.change.after.name) | .change.after_unknown.name = true')" "$(key a "$newkey")" | EVENT=pull_request ARGS=--advisory refused "name is unknown until apply"
+  done
+  plan "$(server a "$actions" | jq -c 'del(.change.after_unknown.user_data)')" "$(key a "$SWAP")" | EVENT=pull_request ARGS=--advisory refused "$stale"
+done
+NAME="a pull request for a replacement that waits for the key of the named run"
+for actions in "$SWAP" "$SWAP2"; do
+  plan "$(server a "$actions")" "$(key a '["no-op"]')" | advised replace_server=a
+  # With the old key, user_data is known. The named run makes it unknown.
+  plan "$(server a "$actions" | jq -c 'del(.change.after_unknown.user_data)')" "$(key a '["no-op"]')" | advised replace_server=a
+  plan "$(server a "$actions")" "$(key a "$SWAP")" | advised replace_server=a
+done
 
 NAME="what a named run does"
 plan "$(server prod-1 "$SWAP")" "$(key prod-1 "$SWAP")" | REPLACE=prod-1 allowed
@@ -554,6 +592,17 @@ for kind in lock lifecycle; do
   NAME="a second $kind resource next to one that stays or changes"
   plan "$(rules "$kind" a '["no-op"]' "$long")" "$(rules "$kind" b "$NEW" "$long")" | refused "$twice"
   plan "$(rules "$kind" a '["update"]' "$long")" "$(rules "$kind" b '["update"]' "$long")" | refused "$twice"
+  NAME="two $kind resources on one bucket that the plan leaves alone"
+  same="$(plan "$(rules "$kind" a '["no-op"]' "$long")" "$(rules "$kind" b '["no-op"]' "$long")")"
+  refused "$twice" <<<"$same"
+  EVENT=pull_request ARGS=--advisory refused "$twice" <<<"$same"
+  plan "$(rules "$kind" a '["no-op"]' "$long")" "$(rules "$kind" b '["no-op"]' "$long" '{"account_id":"0A","jurisdiction":null}')" | refused "$twice"
+  NAME="a plan that forgets one of two $kind resources on one bucket"
+  plan "$(rules "$kind" a '["no-op"]' "$long")" "$(rules "$kind" b "$GONE" "$long")" | allowed
+  NAME="one $kind resource on a bucket, whatever happens to it"
+  for actions in '["no-op"]' "$NEW" '["update"]' "$GONE"; do
+    plan "$(rules "$kind" a "$actions" "$long")" "$(rules "$kind" b '["no-op"]' "$long" '{"bucket_name":"acme-b"}')" | allowed
+  done
   NAME="one new $kind resource for each of two buckets"
   for changed in '{"bucket_name":"acme-b"}' '{"account_id":"0b"}' '{"jurisdiction":"eu"}'; do
     plan "$(rules "$kind" a "$NEW" "$long")" "$(rules "$kind" b "$NEW" "$long" "$changed")" | allowed

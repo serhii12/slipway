@@ -161,12 +161,12 @@ The guard proves that the named server is the one that changes:
 
 - The plan must hold exactly one change of the named kind for that name. A typo fails, and the message lists the servers in the plan.
 - The old server must have the same name as its address. A `moved` block can put another server at an address, so a move and a protected step never go together. An import and a protected step never go together either.
-- A new server must get the name in its address. Its `user_data` must be unknown until apply, which shows that cloud-init waits for a value that does not exist yet. A module test checks that this value is the tailnet key.
+- A server must have the name in its address, after a create, a replacement and an update. hcloud renames a server in place, and a named run finds a server by its name. The `user_data` of a new server must be unknown until apply, which shows that cloud-init waits for a value that does not exist yet. A module test checks that this value is the tailnet key.
 - It refuses every change to a `deposed` server, volume or bucket. That is an object that an interrupted replacement left behind. It has the same address as the live one, so a name cannot tell them apart.
 - It refuses a guarded value that is unknown until apply.
 - It prints what a named run does, with the Hetzner ID of the server, in the log and in the job summary. A second run of a replacement can delete the server that the first run made. Only the ID shows that, so a person must read it.
 
-Rules of a lock are compared by account, jurisdiction and bucket, not by resource name. The provider sends the create of a lock as the same request as an update [81]. So a lock under a new resource name replaces the rules on the bucket. The guard allows it only when it keeps every old rule at least as strict. Lifecycle rules under a new resource name must stay the same. In place, they may change. Two resources that write the same bucket in one plan are refused, even with equal rules, because the last write wins.
+Rules of a lock are compared by account, jurisdiction and bucket, not by resource name. The provider sends the create of a lock as the same request as an update [81]. So a lock under a new resource name replaces the rules on the bucket. The guard allows it only when it keeps every old rule at least as strict. Lifecycle rules under a new resource name must stay the same. In place, they may change. Two resources for the same bucket are refused, even with equal rules and when the plan changes neither, because the last write wins.
 
 The guard sees one plan at a time. If one plan forgets a lock and a later plan makes a weaker one, no plan shows both. The module refuses a lock under 35 days, and a reviewer must catch the rest.
 
@@ -174,7 +174,7 @@ The plan JSON holds sensitive values in plain text. It goes to the guard through
 
 ### A pull request plan only warns
 
-A pull request cannot name a server, and a manual apply needs the change on `main` first. A strict guard would block that merge for ever. So on a pull request, the guard passes a change that one named run can apply. It shows a warning and writes the input into the job summary. It still fails a change that no single run can apply.
+A pull request cannot name a server, and a manual apply needs the change on `main` first. A strict guard would block that merge for ever. So on a pull request, the guard passes a change that one named run can apply. It shows a warning and writes the input into the job summary. It still fails a change that no single run can apply, and a replacement that the named run would refuse, for example because the new server gets another name.
 
 This has a cost. After the merge, the apply of that push fails on purpose, and `main` is ahead of the live state until the manual run. Every plan covers the whole environment, so every other infra apply fails until then, and the nightly drift check fails too. So change one server at a time. A reviewer must read the warning, because a green check does not mean that the change is harmless.
 

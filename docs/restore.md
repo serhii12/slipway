@@ -1,6 +1,6 @@
 # Restore production from a dump
 
-Use this procedure when an app database is lost or damaged and you must put back a nightly dump.
+Use this procedure when an app database is lost or damaged and you must put back a nightly dump. For the database of a self-hosted Infisical, use [self-hosted-infisical.md](self-hosted-infisical.md#restore-infisical).
 
 The app database is on the server's shared Postgres, `platform-db`, next to the databases of other apps. The procedure touches only this app's database. It restores into a new database first. It swaps the names only after the new copy matches its receipt. The damaged database stays on disk until you delete it.
 

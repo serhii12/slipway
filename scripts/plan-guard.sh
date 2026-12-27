@@ -14,10 +14,11 @@
 # An update may turn the protection of a server off only when UNLOCK_SERVER
 # names it. It may resize a server or turn its backups off only when
 # RESIZE_SERVER names it. No input allows an update that restarts a server for
-# another reason. A create of a server needs a new tailnet key in the same plan,
-# user_data that waits for it, and the name in its address. No create or update
-# may weaken the lock of a bucket, under any resource name, and only one resource
-# may set the lock of a bucket. The same goes for its lifecycle rules.
+# another reason, or that gives it another name than its address. A create of a
+# server needs a new tailnet key in the same plan, user_data that waits for it,
+# and the name in its address. No create or update may weaken the lock of a
+# bucket, under any resource name, and only one resource may set the lock of a
+# bucket, even when nothing changes. The same goes for its lifecycle rules.
 #
 # One run names one server for one step, so a typo or a stale branch cannot
 # turn an unlock or a resize into a delete. The plan must hold exactly one
@@ -140,7 +141,7 @@ rules='
 
   def server_update:
     . as $r
-    | (protection + ["backups", "server_type"] + restarting) as $guarded
+    | (protection + ["name", "backups", "server_type"] + restarting) as $guarded
     | reduce $guarded[] as $attr (.; readable($attr))
     | [$guarded[] | . as $attr | select($r | unknown($attr))] as $unknown
     | weakened as $w | ($w | join(", ")) as $list
@@ -154,6 +155,10 @@ rules='
         ([restarting[] | . as $attr | select(($r.change.after | plain($attr)) != ($r.change.before | plain($attr)))] as $attrs
           | select($attrs != [])
           | restarts($attrs)),
+        # hcloud renames a server in place. A named run finds a server by its
+        # name, so the name must stay the one in the address.
+        (select(.change.after.name != (name // .change.before.name))
+          | never("the server would no longer have the name in its address. Keep both the same.")),
         if $w == [] then empty
         elif $w - protection == [] then
           first(wrong_server, (select(server($unlock) | not)
@@ -230,6 +235,15 @@ rules='
     .type == $kind and acts(["no-op"], ["create"], ["update"])
     and (. as $r | any(target[]; . as $attr | $r | unknown($attr)) | not)
     and (.change.after | bucket) == $wanted;
+  # The last write wins, and OpenTofu picks the order. Two resources that the
+  # plan leaves alone are refused too: the next change of one undoes the other.
+  def one_writer($changes):
+    . as $r
+    | (.change.after | bucket) as $bucket
+    | [$changes[] | select(holds($r.type; $bucket)) | .address]
+    | select(length > 1)
+    | . as $all | $r
+    | never("\($all | length) resources set the rules of this bucket (\($all | join(", "))), and the last write wins. Keep one.");
   def bucket_rules($changes):
     . as $r
     | need((.change.after | type) == "object" and (.change.after_unknown | type) == "object")
@@ -241,9 +255,7 @@ rules='
         | if acts(["update"]) and (.change.before | bucket) != $bucket then
             never("it points at another bucket. Give each bucket a resource of its own.")
           else
-            # The last write wins, and OpenTofu picks the order.
-            ([$changes[] | select(holds($r.type; $bucket)) | .address] | select(length > 1)
-              | . as $all | $r | never("\($all | length) resources set the rules of this bucket (\($all | join(", "))), and the last write wins. Keep one.")),
+            one_writer($changes),
             ([$changes[] | select(.type == $r.type and .change.before != null) | select((.change.before | bucket) == $bucket)] as $same
             | if .type == "cloudflare_r2_bucket_lock" then
                 select(any($same[]; rules_of(.change.before) as $old | $new | keeps_all($old) | not))
@@ -309,10 +321,12 @@ rules='
             elif acts(["forget"], ["forget", "create"]) then
               never("a forgotten server runs on with nobody in charge. Keep it in the code, or delete it with destroy_server.")
             elif acts(swap) then
+              # What no named run can lift comes first, or a pull request would
+              # get the advice to merge a change that can never apply.
               first(wrong_target,
+                (server_create($changes) | select(.runs == null)),
                 (select(server($replace) | not)
-                  | named(["replace_server"]; "it deletes the server and its disk and builds a new one. Only replace_server allows that.\(if tainted then " The server is tainted. \(runbook)" else "" end)")),
-                server_create($changes))
+                  | named(["replace_server"]; "it deletes the server and its disk and builds a new one. Only replace_server allows that.\(if tainted then " The server is tainted. \(runbook)" else "" end)")))
             else
               first(wrong_target,
                 (select(server($destroy) | not)
@@ -320,6 +334,7 @@ rules='
             end
           elif .type == "cloudflare_r2_bucket" or .type == "cloudflare_r2_bucket_lock" or .type == "cloudflare_r2_bucket_lifecycle" then
             if .type != "cloudflare_r2_bucket" and acts(["create"], ["update"]) then bucket_rules($changes)
+            elif .type != "cloudflare_r2_bucket" and acts(["no-op"]) then one_writer($changes)
             elif acts(harmless, ["forget"]) then empty
             else never("backups stay. A plan may only forget them, through lifecycle { destroy = false }.")
             end
