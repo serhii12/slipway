@@ -430,7 +430,7 @@ jobs:
           fi
           { echo "repo=$repo"; echo "sha=$sha"; } >>"$GITHUB_OUTPUT"
 
-      - name: Check out the plan guard of this Slipway commit
+      - name: Check out the scripts of this Slipway commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ steps.slipway.outputs.repo }}
@@ -500,6 +500,20 @@ jobs:
           tofu show -json tfplan \
             | GITHUB_EVENT_NAME="$EVENT" UNLOCK_SERVER="$UNLOCK" RESIZE_SERVER="$RESIZE" REPLACE_SERVER="$REPLACE" DESTROY_SERVER="$DESTROY" "$GUARD"
           tofu apply -input=false -lock-timeout=5m tfplan
+
+      # Every apply writes this, a named run and one without a change too, so the
+      # newest run always has the current values. The infrastructure is already
+      # live here, so a failure only warns.
+      #
+      # The JSON holds sensitive outputs in plain text. It goes to the script
+      # through a pipe only, never to the log or a file.
+      - name: Write the values for the app repos to the job summary
+        env:
+          # As above, no secret may replace this value.
+          SUMMARY: ${{ github.workspace }}/.slipway/scripts/output-summary.sh
+        run: |
+          tofu output -json | "$SUMMARY" >>"$GITHUB_STEP_SUMMARY" \
+            || echo "::warning::The apply is done, but the job summary has no values for the app repos. Read them at the end of the apply log."
 
       - name: Remove the secrets from the job env
         if: always()
