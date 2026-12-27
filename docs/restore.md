@@ -10,8 +10,8 @@ WARNING: Visitors get a maintenance page with status 503 from step 9 to step 12.
 
 - A machine on the tailnet with admin access to the server.
 - `docker`, `age`, `kamal` and the Infisical CLI on that machine. `age` must be as new as the `age-keygen` that made the app's key. age 1.4.0 makes post-quantum keys by default, and age 1.1.1 cannot read them.
-- The app repo checked out, so that Kamal can read `config/deploy.yml`.
-- A Slipway checkout at the commit that the app pins, for `scripts/app-database.sh`.
+- The app repo checked out, so that Kamal can read `config/deploy.yml`. Below, `<app checkout>` is the folder that holds `config/`.
+- A Slipway checkout at the commit that the app pins, for `scripts/app-database.sh`. Below, it is `<slipway checkout>`.
 - These values for the app:
 
 | Name | Example | Where it comes from |
@@ -87,9 +87,10 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
 
    If you do not see "receipt matches", stop. Two empty files are no match: then a command in step 6 or 7 failed. Drop `${DB}_restore`, pick another dump and go back to step 4.
 
-9. Stop and ask the owner before this step. The app is down until step 12. From the app repo, write down the live SHA, show the maintenance page and stop the app container.
+9. Stop and ask the owner before this step. The app is down until step 12. Go to the app checkout, write down the live SHA, show the maintenance page and stop the app container.
 
    ```sh
+   cd <app checkout>
    kamal app version
    kamal app maintenance
    docker stop $(docker ps -q --filter label=service=$APP --filter label=role)
@@ -110,12 +111,14 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
 11. Apply the database settings and grants again. A rename keeps the settings of the new database, not the old one: its connection limit, the `REVOKE` from `PUBLIC` and the `CONNECT` grants. Run the script from the Slipway checkout, with the app's URLs. If the app has its own `--statement-timeout`, `--idle-in-transaction-timeout` or `--connection-limit`, pass the same flags here. A run without them sets the defaults again.
 
     ```sh
+    cd <slipway checkout>
     infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh "$APP"
     ```
 
-12. Start the app with the live SHA from step 9 and end maintenance. The boot writes the app's secrets and its TLS certificate to the server again, so it needs `infisical run`.
+12. Go back to the app checkout, because Kamal reads `config/deploy.yml` there. Start the app with the live SHA from step 9 and end maintenance. The boot writes the app's secrets and its TLS certificate to the server again, so it needs `infisical run`.
 
     ```sh
+    cd <app checkout>
     infisical run --env=prod --projectId=<id of project <app>> -- kamal app boot --version=<live sha>
     kamal app live
     ```
@@ -136,6 +139,40 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
 
 ## If the whole server is gone
 
-Replace the server first with [host-replacement.md](host-replacement.md). It boots the platform service and makes each app's empty database. Then, for each app, run steps 1 to 4, then steps 6 to 8 with `$DB` in place of `${DB}_restore`. The database is empty, so you skip step 5 and steps 9 to 11.
+Replace the server first with [host-replacement.md](host-replacement.md). It boots the platform service and makes each app's empty database. Then, for each app:
+
+1. Run steps 1 to 4 of the procedure.
+2. Check that the database is empty. The count must be 0. If it is not, stop and ask the owner. Someone may have restored it already.
+
+   ```sh
+   docker exec -u postgres platform-db psql -X -At -d "$DB" -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'S', 'v', 'm') AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'"
+   ```
+
+3. Run steps 6 to 8 with `$DB` in place of `${DB}_restore`. Skip step 5 and steps 9 to 11, because there is no old database to swap. Ignore what steps 6 and 8 say about a failure. The next section replaces it.
+4. Go on with [host-replacement.md](host-replacement.md). It deploys the app.
+
+### If the restore stops or the receipts differ
+
+Here you restored into `$DB` itself, so there is no `${DB}_restore` to drop.
+
+1. Stop and ask the owner before you go on. The next step deletes the database `$DB`. Say which server, which app and which dump. Check that the app does not run on the new server yet:
+
+   ```sh
+   docker ps --filter "label=service=$APP" --filter label=role
+   ```
+
+2. Drop the partial database and make it again, empty.
+
+   ```sh
+   docker exec -u postgres platform-db psql -X -d postgres -c "DROP DATABASE \"$DB\""
+   cd <slipway checkout>
+   infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh "$APP"
+   ```
+
+   If the app has its own flags for `scripts/app-database.sh`, pass them here too.
+
+3. If the receipts differed, pick another dump as in step 4 of the procedure. Then run steps 6 to 8 again, with `$DB`.
+
+### If the R2 dumps are gone too
 
 A Hetzner whole-disk backup is the second layer. It restores the full server to its last snapshot, every app on it at once. Use it when the R2 dumps are not available.

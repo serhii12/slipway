@@ -12,15 +12,15 @@ Report each item as pass, fail or unknown, with the file and line or the command
 
 1. `.github/workflows/deploy.yml` calls `<owner>/slipway/.github/workflows/deploy.yml@<40-hex SHA>`. No `<full-sha>` placeholder is left.
 2. The job grants `contents: read`, `packages: write`, `id-token: write` and `attestations: write`. A private repo that is not on GitHub Enterprise Cloud passes `attest: false`.
-3. `service` in `config/deploy.yml` is plain text and equals the `app` input in `deploy.yml`, `rollback.yml` and `restore-drill.yml`. The deploy stops when they differ.
-4. `config/deploy.yml` has a unique `service`, its own `proxy.host`, `proxy.healthcheck.path: /up` and `deploy_timeout: 120`. `ssh` has `user: deploy` and no `key_data`.
+3. The `app` input is the same in `deploy.yml`, `rollback.yml` and `restore-drill.yml`, and equals `service` in `config/deploy.yml`. `image` there is `<owner>/<app>` in lowercase and `registry.server` is `ghcr.io`. All three are plain text. The deploy checks its own `app` only, so compare the other two callers by hand.
+4. The deploy and the rollback set `app_dir` and `app_url` to the same values. The drill has neither. It sets `host` to the server of the backup accessory. `config/deploy.yml` has a unique `service`, its own `proxy.host`, `proxy.healthcheck.path: /up` and `deploy_timeout: 120`. `ssh` has `user: deploy` and no `key_data`.
 5. The backup accessory image is `ghcr.io/<owner>/slipway-backup:<40-hex SHA>`. No `<sha>` placeholder is left. `R2_BUCKET` names this app's own bucket. `MIGRATIONS_TABLE` and `MIGRATIONS_COLUMN` match the app's migration tool. Its `DATABASE_URL` comes from `BACKUP_DATABASE_URL`. No `db` accessory is left: the database is on the server's shared Postgres.
 6. `.kamal/hooks/pre-deploy` is executable, and its `migrate_command` has no `<...>` placeholder.
 7. `.kamal/secrets` holds only `NAME=$NAME` lines and no `SSH_PRIVATE_KEY`.
 8. The repo variables `TS_CLIENT_ID`, `TS_AUDIENCE`, `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT` exist. Evidence: `gh variable list`.
 9. The repo has no Actions secrets for deploys. Evidence: the owner's word or the settings page. Otherwise report unknown.
 10. The Dockerfile accepts `ARG GIT_SHA` and the app serves `GET /up` and `GET /version.json`.
-11. `curl -fsS https://<host>/up` fails or answers. Record which. A new app has no answer yet, so its first deploy needs `first_deploy: true`.
+11. `curl -fsS https://<host>/up` fails or answers. Record which. A new app has no answer yet, so its first deploy is a manual run with `first_deploy` set to `true`. `deploy.yml` still has `first_deploy: ${{ inputs.first_deploy || false }}`.
 12. `rollback.yml` sets `migrations_dir` to a folder that exists, relative to `app_dir`, and sets `host`.
 
 Separate what the files declare from what you observed and from what is unknown.

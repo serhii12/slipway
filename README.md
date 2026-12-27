@@ -42,7 +42,7 @@ Status: the workflows, the infrastructure code and the backup scripts pass lint,
 | `scripts/app-database.sh` | Makes or updates one app's database and roles on the shared Postgres |
 | `scripts/plan-guard.sh` | Refuses an infra plan that harms a server or a backup without a named manual run |
 | `scripts/pin-slipway.sh` | Pins a service repo or infra repo to one Slipway commit |
-| `scripts/rollback-guard.sh` | Refuses a rollback across a migration that can break the old code |
+| `scripts/rollback-guard.sh`, `scripts/rollback-rules.pl` | Refuses a rollback across a migration that can break the old code |
 | `scripts/check-pins.sh` | Fails when two copies of a pinned image, tool or action differ |
 | `scripts/refresh-cloudflare-ips.sh` | Refreshes the Cloudflare IP list for the firewall |
 | `skills/` | Read-only agent skills: preflight, diagnose, release-check, restore-drill, maintenance |
@@ -76,12 +76,14 @@ Slipway hardcodes no account. You set these values.
 | Value | Where you set it |
 |---|---|
 | GHCR owner | Taken from the repo owner at run time. Images are `ghcr.io/<owner>/<app>` and `ghcr.io/<owner>/<slipway repo>-backup`. |
-| App name, app folder, public URL | Inputs `app`, `app_dir`, `app_url` of the deploy, rollback and drill workflows. `app` must equal `service` in `config/deploy.yml`, or the deploy stops. |
+| App name | Input `app` of the deploy, rollback and drill workflows. Give all three the same name. It must equal `service` in `config/deploy.yml`, and `image` there must be `<owner>/<app>` in lowercase. The deploy stops otherwise. The rollback and the drill do not check it. |
+| App folder, public URL | Inputs `app_dir` and `app_url` of the deploy and rollback workflows |
+| Server of the drill | Input `host` of the drill workflow |
 | Infisical environment | Input `environment`, default `prod` |
 | Infisical URL | Input `infisical_url`, then the GitHub variable `INFISICAL_API_URL`, then `https://app.infisical.com`. Set the variable in each repo for a self-hosted Infisical. |
 | Provenance and SBOM | Input `attest`, default `true`. A private repo on GitHub Free, Pro or Team sets `false`. Then every run builds the image again. |
 | Commit to deploy | Input `sha` of the deploy workflow: a full 40-character SHA on the default branch. Empty means the commit that CI tested, or the commit of the run. |
-| First deploy | Input `first_deploy`, default `false`. Set `true` only for the first deploy of an app, or its first deploy onto a replaced server. |
+| First deploy | Input `first_deploy`, default `false`. Set it only in a manual run, for the first deploy of an app, or its first deploy onto a replaced server. |
 | Limits of the drill's scratch Postgres | Inputs `scratch_memory`, default `512m`, and `scratch_cpus`, default `1`, of the drill workflow |
 | Migrations folder, rollback host | Inputs `migrations_dir` and `host` of the rollback workflow |
 | `TS_CLIENT_ID`, `TS_AUDIENCE` | GitHub variables in each service repo. The infra outputs `ts_client_ids` and `ts_audiences` give them per app. |
@@ -226,8 +228,8 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
     kamal registry logout
     ```
 
-18. In the copied `deploy.yml`, set `first_deploy: true`. Merge to `main`. The ci workflow runs, then the deploy workflow.
-19. In the next pull request, set `first_deploy: false`. Then a deploy stops when it cannot read the live SHA.
+18. Merge to `main`. The ci workflow runs, then the deploy workflow. This deploy stops, because it cannot read a live SHA yet.
+19. After ci passes, open Actions, then the `deploy` workflow. Run it on `main` with `first_deploy` set to `true`. Never edit the `first_deploy` line in `deploy.yml`. It passes on the input of a manual run, and [docs/host-replacement.md](docs/host-replacement.md) needs that input.
 20. Run the `release-check` skill. The release counts only when `/version.json` shows the SHA and `/up` returns 200.
 21. Run the restore-drill workflow by hand after the first nightly backup.
 22. In UptimeRobot, add a check on `https://<app host>/up` every 5 minutes.
@@ -266,8 +268,8 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
 - Syft reading a private GHCR image with the credentials from `docker login`.
 - The WAF and rate-limit rulesets on a real Free zone, where Cloudflare may already have a managed WAF ruleset.
 - Zone-level Authenticated Origin Pulls. No Slipway origin verifies the certificate yet.
-- `kamal accessory boot all -d <server>` for the platform service, which has accessories and no app role. Kamal 2.13.0 loads the config and builds the `docker run` commands. A real boot was not run.
-- The pre-deploy hook on a real deploy. Kamal 2.13.0 pulls the image before the hook runs, from its source. A real run was not done.
+- `kamal accessory boot all -d <server>` for the platform service, which has accessories and no app role. `tests/e2e` booted it with Kamal 2.13.0 on a local machine. A live server is still untested.
+- The pre-deploy hook on a live server. `tests/e2e` ran it in a deploy with Kamal 2.13.0 on a local machine. The hook has since moved to `kamal config`, and that part ran with a stand-in for Docker only.
 - `samenet` in `pg_hba.conf` on the `kamal` network of a real server. The tests use a user-defined Docker network.
 - The migration container with `--memory` and `--tmpfs /tmp` on a real deploy. The cap is 512 MB by default.
 - The backup start delay on a real server. The tests fake `sleep`.

@@ -26,13 +26,15 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 - The pre-deploy hook template caps the migration container at 512 MB and gives it a writable `/tmp`. Copy the new hook to get both. Raise `migrate_memory` if a migration exits with 137. The `/tmp` is `noexec`.
 - Breaking: the `app` input of the deploy workflow must equal `service` in `config/deploy.yml`. `service` must be plain text, not ERB. The deploy stops otherwise.
 - Breaking: the secrets file of the platform template is `.kamal/secrets-common` now. With `-d <server>`, Kamal does not read `.kamal/secrets`. In the infra repo, run `git mv platform/.kamal/secrets platform/.kamal/secrets-common`.
+- Breaking: `image` in `config/deploy.yml` must be `<owner>/<app>` in lowercase, and `registry.server` must be `ghcr.io`. Kamal could deploy another image than the one that the workflow tested. `service`, `image` and `registry.server` must be plain text, each there once. Before the deploy, the workflow also compares them with the output of `kamal config`.
+- Copy `templates/service/.kamal/hooks/pre-deploy` again. It takes the image of the migration from `kamal config`. Keep your `migrate_command`.
 - Breaking: with `attest: false`, every deploy run builds the image again. A re-run puts a new digest under the same tag.
-- With `attest: true`, a deploy reuses the image of its commit when the provenance verifies. If the image exists and does not verify, the deploy stops. Deploy a newer commit, or have the owner delete that image version in GHCR.
-- The smoke test and the live check of the deploy need a 200 on `/up`. They accepted a redirect before.
-- Copy `templates/service/.github/workflows/deploy.yml` again to get manual runs with `sha` and `first_deploy`. [docs/host-replacement.md](docs/host-replacement.md) needs them. Keep your own values.
+- With `attest: true`, a deploy reuses the image of its commit when the provenance verifies. If the image exists and does not verify, the deploy stops. Deploy a newer commit, or have the owner delete that image version in GHCR. If the image verifies but its labels name another commit or service, someone moved the tag. The deploy stops until you delete that tag.
+- The smoke test, the read of the live version and the live checks of the deploy and the rollback need a 200 on `/version.json` and `/up`. They accepted a redirect before.
+- Copy `templates/service/.github/workflows/deploy.yml` again to get manual runs with `sha` and `first_deploy`. [docs/host-replacement.md](docs/host-replacement.md) needs them. Keep your own values. For a first deploy, start a manual run with `first_deploy`. Do not edit the `first_deploy` line of the file.
 - The scratch Postgres of the drill has a cap of 512 MB and 1 CPU. Raise `scratch_memory` or `scratch_cpus` if a drill of a large database fails or is slow.
-- A drill waits up to 20 minutes for another drill on the same server, then it fails. Give each app its own hour in `restore-drill.yml`.
-- The rollback guard refuses more migrations: `SET NOT NULL`, a new `NOT NULL` column, a new constraint, a unique index, and the same helpers of Rails and Alembic. It needs bash 4 or newer.
+- A drill waits up to 20 minutes for another drill on the same server, then it fails. Give each app its own hour in `restore-drill.yml`. The lock is a container with the name `slipway-drill-claim` on the server. Move every app on a server to this version, because a drill of an older pin takes no claim.
+- The rollback guard refuses more migrations: `SET NOT NULL`, a new `NOT NULL` column, a new constraint, a unique index, a `CHECK`, `REFERENCES`, `UNIQUE`, `PRIMARY KEY`, `EXCLUDE` or `GENERATED` on a new column, and the same helpers of Rails and Alembic. It allows them on a table that the same migration creates. It needs bash 4 or newer, and perl.
 - An app must not migrate at start on the server, because `<db>_app` has no DDL rights. See [README.md](README.md#adopt-slipway-in-a-new-service).
 - Apps that use node-postgres need `?uselibpqcompat=true&sslmode=require` in `DATABASE_URL` and `MIGRATE_DATABASE_URL`.
 
@@ -92,6 +94,11 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - The rollback guard skipped a migration with a special character in its path, and one with the same text as another. It checks both now, and it refuses when git fails.
 - The backup image build retries a failed download.
 
+- Two drills that started together could both start a scratch Postgres, and a drill could remove the running one of another environment.
+- The smoke test went on when it could not remove its container.
+- The log masks the registry token of the image lookup.
+- [docs/restore.md](docs/restore.md) runs Kamal from the app repo again after `scripts/app-database.sh`, and has its own retry steps for a server that is gone.
+
 ### Added
 
 - `scripts/plan-guard.sh` checks every infra plan before the apply. `tests/plan-guard.sh` tests it. On a pull request, it only warns about a change that one named manual run can apply. It refuses to replace or delete a server that is still locked, a named run without exactly one matching change, a new server without a new tailnet key, and a weaker lock on the same bucket under any resource name.
@@ -104,6 +111,7 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - The deploy input `sha` deploys one chosen commit of the default branch.
 - The drill inputs `scratch_memory` and `scratch_cpus`.
 - `tests/deploy-image.sh` runs the image steps of the deploy workflow against a local registry. CI runs it.
+- `tests/restore-drill.sh` runs two drills at the same moment against the local Docker. CI runs it.
 - `tests/e2e/` runs the whole kit once on a local OrbStack machine. CI does not run it.
 - CI runs zizmor on the workflows.
 - `tests/app-database.sh` tests the name, URL and flag checks of `scripts/app-database.sh` without Docker.
