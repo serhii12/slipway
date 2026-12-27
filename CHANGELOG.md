@@ -97,6 +97,8 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - Two drills that started together could both start a scratch Postgres, and a drill could remove the running one of another environment.
 - A drill passed when its cleanup failed, and a cancelled drill left its network. A failed cleanup turns a passed drill red now.
 - A retry could deploy an image without an SBOM when the first run stopped between the two attestations. The retry adds the SBOM now, and every deploy with `attest: true` needs a verified one.
+- [docs/restore.md](docs/restore.md) ends with a deploy, not with `kamal app boot`. A dump can be older than a migration that the app needs, and only a deploy applies it. It also has steps for a database that is missing, and for an app that is already down.
+- The docs and the service template say that a service repo needs its own `ci` workflow. The first deploy takes the SHA that passed it.
 - The smoke test went on when it could not remove its container.
 - The log masks the registry token of the image lookup.
 - [docs/restore.md](docs/restore.md) runs Kamal from the app repo again after `scripts/app-database.sh`, and has its own retry steps for a server that is gone.

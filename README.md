@@ -183,9 +183,9 @@ Infisical Free allows 5 identities, and human users count. Slipway needs 2 for t
 
 ## Adopt Slipway in a new service
 
-Do these steps for each new app, in its own repo. The app must already serve `GET /up` and `GET /version.json` and accept `ARG GIT_SHA` in its Dockerfile. The image must have a command that applies every pending migration and exits. The pre-deploy hook runs it as the owner role.
+Do these steps for each new app, in its own repo. The repo needs its own workflow with the name `ci` that runs on each push to the default branch. The templates ship none, because only you know the tests of your app. The deploy waits for it. The app must already serve `GET /up` and `GET /version.json` and accept `ARG GIT_SHA` in its Dockerfile. The image must have a command that applies every pending migration and exits. The pre-deploy hook runs it as the owner role.
 
-On the server, the app must not migrate at start. Its role `<db>_app` has no DDL rights. A start that runs DDL stops with `permission denied for schema public`, and the deploy fails after about two minutes.
+On the server, the app must not migrate at start. Its role `<db>_app` has no DDL rights. A start that runs DDL stops with `permission denied for schema public`, and the deploy fails after about two minutes. Only a deploy runs the pre-deploy hook. `kamal app boot` does not, so a restore ends with a deploy too.
 
 The CI smoke test runs no hook. It starts the image as a superuser on an empty database, with only `DATABASE_URL` and `PORT` set. If your `/up` needs the schema, the start command may apply pending migrations there. When nothing is pending, it must run no DDL, not even `CREATE TABLE IF NOT EXISTS`.
 
@@ -228,8 +228,8 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
     kamal registry logout
     ```
 
-18. Merge to `main`. The ci workflow runs, then the deploy workflow. This deploy stops, because it cannot read a live SHA yet.
-19. After ci passes, open Actions, then the `deploy` workflow. Run it on `main` with `first_deploy` set to `true`. Never edit the `first_deploy` line in `deploy.yml`. It passes on the input of a manual run, and [docs/host-replacement.md](docs/host-replacement.md) needs that input.
+18. Merge to `main`. Your `ci` workflow runs, then the deploy workflow. This deploy stops, because it cannot read a live SHA yet.
+19. Copy the full SHA of the commit that passed `ci`. Open Actions, then the `deploy` workflow. Run it on `main` with `sha` set to that SHA and `first_deploy` set to `true`. An empty `sha` means the newest commit, which `ci` may not have tested. Never edit the `first_deploy` line in `deploy.yml`. It passes on the input of a manual run, and [docs/host-replacement.md](docs/host-replacement.md) needs that input.
 20. Run the `release-check` skill. The release counts only when `/version.json` shows the SHA and `/up` returns 200.
 21. Run the restore-drill workflow by hand after the first nightly backup.
 22. In UptimeRobot, add a check on `https://<app host>/up` every 5 minutes.
