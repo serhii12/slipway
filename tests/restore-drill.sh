@@ -38,6 +38,8 @@ unset DOCKER_HOST
 [ -z "${FAKE_DOCKER_DOWN:-}" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
 # FAKE_STUCK plays a server that refuses to delete a container, and FAKE_BLIND one
 # that cannot list the networks of this run.
+# Docker connects over SSH, which refuses a host that known_hosts does not name.
+grep -qs "^$HOST " "$HOME/.ssh/known_hosts" || { echo "Host key verification failed." >&2; exit 1; }
 case "$1 $*" in
   "rm "*) [ -z "${FAKE_STUCK:-}" ] || { echo "cannot remove container" >&2; exit 1; } ;;
   "network network ls"*slipway.drill.run=*) [ -z "${FAKE_BLIND:-}" ] || { echo "cannot list networks" >&2; exit 1; } ;;
@@ -50,7 +52,8 @@ case "$1 $*" in
 esac
 exec "$REAL_DOCKER" "$@"
 SHIM
-printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/ssh-keyscan"
+# shellcheck disable=SC2016 # the shim expands this
+printf '#!/bin/sh\n[ -z "$FAKE_NO_SCAN" ] || exit 1\necho "$3 ssh-ed25519 AAAA"\n' >"$WORK/bin/ssh-keyscan"
 printf '#!/bin/sh\nexec /bin/sleep 0.3\n' >"$WORK/bin/sleep"
 chmod +x "$WORK/bin/"*
 
@@ -97,7 +100,13 @@ for app in "$ID-a" "$ID-b"; do
   docker exec -u root "$app-backup" chmod 0755 /drill.sh
 done
 
+cancelled() { APP="$ID-a" OWNER="acme/$ID-a/prod" step "$WORK/out" "$CANCELLED"; }
+# A cancel can come between any two steps, or in the middle of the first one.
+if FAKE_NO_SCAN=1 step "$WORK/out" "$CLEANUP"; then fail "went on without the host key"; fi
+cancelled || fail "the cancel step needs a host key before anything was made"
 step "$WORK/out" "$CLEANUP" || fail "the cleanup step"
+cancelled || fail "the cancel step needs a drill that got its host key"
+pass "a cancel before the drill has nothing to remove and does not fail"
 
 # drill APP ENVIRONMENT RUN: one job. Its log is $WORK/log-APP-ENVIRONMENT.
 drill() {
@@ -202,7 +211,6 @@ for app in "$ID-a" "$ID-b"; do
   docker network create --internal --label "slipway.drill=$app" --label "slipway.drill.owner=acme/$app/prod" "drill-$app-cancelled" >/dev/null
   docker network connect "drill-$app-cancelled" "$app-backup"
 done
-cancelled() { APP="$ID-a" OWNER="acme/$ID-a/prod" step "$WORK/out" "$CANCELLED"; }
 [ "$(NAME_OF_STEP="$CANCELLED" yq -e '.jobs.drill.steps[] | select(.name == strenv(NAME_OF_STEP)) | .if' "$WORKFLOW")" = 'cancelled()' ] || fail "the cancel step runs at another time"
 if (export FAKE_STUCK=1; cancelled); then fail "the cancel step hides a failed cleanup"; fi
 cancelled || fail "the cancel step"

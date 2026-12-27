@@ -131,6 +131,12 @@ jobs:
       # A step of its own, because the drill and the step after a cancel need it.
       - name: Write the cleanup that two steps share
         run: |
+          # Before the file, because the step after a cancel takes the file as a
+          # sign that it can reach the server.
+          install -m 0700 -d ~/.ssh
+          # The tailnet already authenticates the peer, so trusting the
+          # first host key seen over it is safe.
+          ssh-keyscan -T 15 "$HOST" >>~/.ssh/known_hosts
           cat >"$RUNNER_TEMP/drill-cleanup.sh" <<'SH'
           # remove LABEL: every container and network with that label, and no other.
           # Only an empty list counts as done. --rm can delete a container at the same
@@ -165,10 +171,6 @@ jobs:
           SCRATCH_IMAGE: ${{ inputs.scratch_image }}
           MAX_DUMP_AGE_HOURS: ${{ inputs.max_dump_age_hours }}
         run: |
-          install -m 0700 -d ~/.ssh
-          # The tailnet already authenticates the peer, so trusting the
-          # first host key seen over it is safe.
-          ssh-keyscan -T 15 "$HOST" >>~/.ssh/known_hosts
           export DOCKER_HOST="ssh://$SSH_USER@$HOST"
 
           # The restored copy is production data. Only the backup container
