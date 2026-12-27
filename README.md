@@ -296,7 +296,7 @@ Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pi
 11. Create the project `slipway-infra-plan` with the environment `prod`. At `/`, add the read-only tokens with the same names, the same `TF_VAR_state_passphrase`, and `GITHUB_READ_TOKEN`. To hear about drift, create a daily check in Healthchecks.io and add its ping URL as `HC_DRIFT_URL`.
 12. Create the Infisical machine identity `infra-apply` with OIDC auth. Set the discovery URL and the issuer to `https://token.actions.githubusercontent.com`. Set the subject to the infra apply subject and the audience to `https://github.com/OWNER`. Add the claim `job_workflow_ref` with the value `OWNER/slipway/.github/workflows/infra.yml@*`. Add it to the project `slipway-infra-apply` with the role Viewer, and to no other project.
 13. Create the identity `infra-plan` in the same way, with the infra plan subject. Add it to the project `slipway-infra-plan` with the role Viewer, and to no other project.
-14. In the infra repo, set the variables `INFISICAL_APPLY_IDENTITY_ID`, `INFISICAL_APPLY_PROJECT`, `INFISICAL_PLAN_IDENTITY_ID` and `INFISICAL_PLAN_PROJECT`.
+14. In the infra repo, set the variables `INFISICAL_APPLY_IDENTITY_ID`, `INFISICAL_APPLY_PROJECT`, `INFISICAL_PLAN_IDENTITY_ID` and `INFISICAL_PLAN_PROJECT`. The two `PROJECT` variables take the project slugs, not the names. Copy each slug from the project's **Settings** > **General**.
 15. In the Tailscale policy file, add `"tag:slipway-infra": ["autogroup:admin"]` to `tagOwners`. The infra identity carries this tag, and it owns the server and CI tags.
 16. In Tailscale, create the federated identity `infra-apply` for the issuer `https://token.actions.githubusercontent.com`. Set the infra apply subject. Under **Custom claims**, add `job_workflow_ref` with the value `OWNER/slipway/.github/workflows/infra.yml@*`. Give it the scopes `policy_file`, `auth_keys` and `federated_keys`, and the tag `tag:slipway-infra`. Put its client ID and audience in the infra repo variables `TS_INFRA_CLIENT_ID` and `TS_INFRA_AUDIENCE`.
 17. Create the federated identity `infra-plan` with the infra plan subject, the same custom claim and the scope `all:read`. Put its client ID and audience in `TS_INFRA_PLAN_CLIENT_ID` and `TS_INFRA_PLAN_AUDIENCE`.
@@ -442,7 +442,7 @@ flowchart TD
 
 Built and tested with local stand-ins. Not yet run on real accounts.
 
-Limits: the drill never touches `platform-db`, and it proves the newest dump only. It pings before the cleanup, so a green check and a red job can both be true. Then the backup is good, but a copy of production can still be on the server. See [docs/design.md](docs/design.md#what-a-passing-drill-proves). A restore loses every write after the dump, and visitors get a 503 from step 10 to step 13. Step 16 needs the OK of the owner too. This is the path for one damaged or missing database. A lost server has [its own path](docs/restore.md#if-the-whole-server-is-gone).
+Limits: the drill never touches `platform-db`, and it proves the newest dump only. It pings before the cleanup, so a green check and a red job can both be true. Then the backup is good, but a copy of production can still be on the server. See [docs/design.md](docs/design.md#a-green-check-and-a-red-job-can-both-be-true). A restore loses every write after the dump, and visitors get a 503 from step 10 to step 13. Step 16 needs the OK of the owner too. This is the path for one damaged or missing database. A lost server has [its own path](docs/restore.md#if-the-whole-server-is-gone).
 
 </details>
 
