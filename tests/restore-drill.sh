@@ -30,12 +30,24 @@ pass() { echo "ok - $*"; }
 
 mkdir -p "$WORK/bin" "$WORK/home"
 REAL_DOCKER="$(command -v docker)"
-export REAL_DOCKER
+export REAL_DOCKER MADE="$WORK/made" RUNNER_TEMP="$WORK"
 # The workflow reaches the server over SSH. Here the server is this machine.
 cat >"$WORK/bin/docker" <<'SHIM'
 #!/usr/bin/env bash
 unset DOCKER_HOST
 [ -z "${FAKE_DOCKER_DOWN:-}" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+# FAKE_STUCK plays a server that refuses to delete a container, and FAKE_BLIND one
+# that cannot list the networks of this run.
+case "$1 $*" in
+  "rm "*) [ -z "${FAKE_STUCK:-}" ] || { echo "cannot remove container" >&2; exit 1; } ;;
+  "network network ls"*slipway.drill.run=*) [ -z "${FAKE_BLIND:-}" ] || { echo "cannot list networks" >&2; exit 1; } ;;
+  # The containers are gone after the drill, so their limits are read here.
+  "run "*)
+    id="$("$REAL_DOCKER" "$@")" || exit
+    "$REAL_DOCKER" inspect --format '{{.Name}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$id" >>"$MADE"
+    echo "$id"
+    exit ;;
+esac
 exec "$REAL_DOCKER" "$@"
 SHIM
 printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/ssh-keyscan"
@@ -57,6 +69,8 @@ export AGE_IDENTITY=none MAX_DUMP_AGE_HOURS=26 GITHUB_RUN_ID="$ID" GITHUB_RUN_AT
 
 INPUTS="Check the inputs"
 DRILL="Restore the newest dump into a scratch database"
+CLEANUP="Write the cleanup that two steps share"
+CANCELLED="Remove what a cancelled drill left"
 
 inputs() { step "$WORK/out" "$INPUTS"; }
 refuses() { if inputs; then fail "accepted $1"; fi; says "$2"; }
@@ -75,13 +89,15 @@ pass "Check the inputs refuses a bad cap, a bad name and a reserved ending"
 # Postgres, then stays for a moment, so that a second one would overlap.
 docker pull -q "$PG_IMAGE" >/dev/null
 # shellcheck disable=SC2016 # the container expands these
-printf '#!/bin/bash\nuntil pg_isready -q -h "$SCRATCH"; do sleep 0.1; done\n[ ! -e /tmp/broken ] || exit 1\nsleep 2\necho "Drill passed for $APP"\n' >"$WORK/drill.sh"
+printf '#!/bin/bash\nuntil pg_isready -q -h "$SCRATCH"; do sleep 0.1; done\n[ ! -e /tmp/broken ] || exit 7\nsleep 2\necho "Drill passed for $APP"\n' >"$WORK/drill.sh"
 for app in "$ID-a" "$ID-b"; do
   docker create --name "$app-backup" --label "slipway.test=$ID" -e APP="$app" --entrypoint sleep "$PG_IMAGE" infinity >/dev/null
   docker cp -q "$WORK/drill.sh" "$app-backup:/drill.sh"
   docker start "$app-backup" >/dev/null
   docker exec -u root "$app-backup" chmod 0755 /drill.sh
 done
+
+step "$WORK/out" "$CLEANUP" || fail "the cleanup step"
 
 # drill APP ENVIRONMENT RUN: one job. Its log is $WORK/log-APP-ENVIRONMENT.
 drill() {
@@ -122,11 +138,35 @@ together two-environments a prod a staging
 pass "two environments of one app at the same moment: neither removes the other"
 
 docker exec "$ID-a-backup" touch /tmp/broken
-if drill a prod broken; then fail "a broken drill passed"; fi
+rc=0; drill a prod broken || rc=$?
+[ "$rc" -eq 7 ] || fail "a drill that failed with 7 gave $rc"
 clean "a failed drill"
+rc=0; (export FAKE_STUCK=1; drill a prod broken-and-stuck) || rc=$?
+[ "$rc" -eq 7 ] || fail "a failed cleanup changed the exit status of a failed drill to $rc"
+docker ps -aq --filter "label=slipway.drill.owner=acme/$ID-a/prod" | xargs docker rm -fv >/dev/null
 docker exec -u root "$ID-a-backup" rm /tmp/broken
 if (export FAKE_DOCKER_DOWN=1; drill a prod down); then fail "a drill passed without a server"; fi
 pass "a failed drill releases the claim and leaves nothing"
+
+for fault in FAKE_STUCK FAKE_BLIND; do
+  if (export "$fault=1"; drill a prod "$fault"); then fail "a drill passed although its cleanup failed with $fault"; fi
+  cp "$WORK/log-a-prod" "$WORK/out"
+  says "Drill passed for $ID-a"
+  says 'Cannot remove everything with the label'
+  # The next drill of the same owner takes the rest away.
+  drill a prod "after-$fault" || { cp "$WORK/log-a-prod" "$WORK/out"; fail "a drill after $fault"; }
+  clean "$fault"
+done
+pass "a drill that passed turns red when its cleanup fails"
+
+# The claim must outlive the job, and the scratch Postgres must end before the claim.
+: >"$WORK/made"
+SCRATCH_MEMORY=300m SCRATCH_CPUS=0.5 drill a prod limits || fail "a drill with other caps"
+grep -qxF "/$CLAIM 16777216 0 [\"sleep\"] [\"3600\"]" "$WORK/made" || fail "the claim ran as $(cat "$WORK/made")"
+grep -qxF "/drill-$ID-a-limits-1 314572800 500000000 [\"timeout\"] [\"-s\",\"INT\",\"-k\",\"60\",\"2700\",\"docker-entrypoint.sh\",\"postgres\"]" "$WORK/made" \
+  || fail "the scratch Postgres ran as $(cat "$WORK/made")"
+[ "$(yq -e '.jobs.drill.timeout-minutes' "$WORKFLOW")" -lt 60 ] || fail "a job can outlive its claim of an hour"
+pass "the claim and the scratch Postgres have their lifetime, and the scratch Postgres has its caps"
 
 # hold STATE OWNER: another run holds the claim.
 hold() {
@@ -154,6 +194,26 @@ drill a prod after-dead || { cp "$WORK/log-a-prod" "$WORK/out"; fail "a dead run
 clean "a dead run"
 [ "$(docker run --rm --entrypoint sh "$PG_IMAGE" -c 'timeout 1 sleep 9; echo $?')" = 124 ] || fail "timeout does not end sleep"
 pass "a stale claim is recovered, and so is what a dead run of the same owner left"
+
+# The runner killed the step, so no trap ran. Another app holds objects too.
+left() { docker ps -aq --filter "label=slipway.drill.owner=$1"; docker network ls -q --filter "label=slipway.drill.owner=$1"; }
+hold running "acme/$ID-a/prod"
+for app in "$ID-a" "$ID-b"; do
+  docker network create --internal --label "slipway.drill=$app" --label "slipway.drill.owner=acme/$app/prod" "drill-$app-cancelled" >/dev/null
+  docker network connect "drill-$app-cancelled" "$app-backup"
+done
+cancelled() { APP="$ID-a" OWNER="acme/$ID-a/prod" step "$WORK/out" "$CANCELLED"; }
+[ "$(NAME_OF_STEP="$CANCELLED" yq -e '.jobs.drill.steps[] | select(.name == strenv(NAME_OF_STEP)) | .if' "$WORKFLOW")" = 'cancelled()' ] || fail "the cancel step runs at another time"
+if (export FAKE_STUCK=1; cancelled); then fail "the cancel step hides a failed cleanup"; fi
+cancelled || fail "the cancel step"
+[ -z "$(left "acme/$ID-a/prod")" ] || fail "the cancel step left: $(left "acme/$ID-a/prod")"
+[ -n "$(left "acme/$ID-b/prod")" ] || fail "the cancel step removed the network of another app"
+[[ "$(docker inspect --format '{{json .NetworkSettings.Networks}}' "$ID-a-backup")" != *cancelled* ]] || fail "the backup container is still on the network"
+docker network disconnect -f "drill-$ID-b-cancelled" "$ID-b-backup"
+docker network rm "drill-$ID-b-cancelled" >/dev/null
+# Cancelled before the cleanup was written: nothing exists yet.
+RUNNER_TEMP="$WORK/none" cancelled || fail "the cancel step needs a drill that started"
+pass "the cancel step removes the containers and the network of its own drill only"
 
 # A drill of an older Slipway pin takes no claim, but its label shows it.
 docker run -d --name "$ID-old" --label "slipway.test=$ID" --label "slipway.drill=$ID-b" --entrypoint sleep "$PG_IMAGE" 60 >/dev/null

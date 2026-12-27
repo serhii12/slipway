@@ -195,6 +195,7 @@ drill() ( # drill APP
   step restore-drill "Check the inputs"
   AGE_IDENTITY="$(grep '^AGE-SECRET-KEY' "/w/keys/$1-age.txt")"
   export AGE_IDENTITY
+  step restore-drill "Write the cleanup that two steps share"
   step restore-drill "Restore the newest dump into a scratch database"
 )
 code() { curl -s -m 5 -o /dev/null -w '%{http_code}' "https://$1.e2e.test/version.json" || true; }

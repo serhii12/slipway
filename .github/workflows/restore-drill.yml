@@ -128,6 +128,36 @@ jobs:
           secret-path: ${{ inputs.secret_path }}
           secret-name: AGE_IDENTITY
 
+      # A step of its own, because the drill and the step after a cancel need it.
+      - name: Write the cleanup that two steps share
+        run: |
+          cat >"$RUNNER_TEMP/drill-cleanup.sh" <<'SH'
+          # remove LABEL: every container and network with that label, and no other.
+          # Only an empty list counts as done. --rm can delete a container at the same
+          # moment, so one failed docker rm proves nothing. docker ps lists the newest
+          # first, so the claim goes last.
+          remove() {
+            local ids="" nets="" net try
+            for try in 1 2 3; do
+              [ "$try" = 1 ] || sleep 2
+              ids="$(docker ps -aq --filter "label=$1")" || continue
+              nets="$(docker network ls -q --filter "label=$1")" || continue
+              [ -n "$ids$nets" ] || return 0
+              [ -z "$ids" ] || xargs docker rm -fv <<<"$ids" >/dev/null || true
+              for net in $nets; do
+                docker network disconnect -f "$net" "$APP-backup" >/dev/null 2>&1 || true
+                docker network rm "$net" >/dev/null || true
+              done
+            done
+            if ids="$(docker ps -aq --filter "label=$1")" && nets="$(docker network ls -q --filter "label=$1")" \
+              && [ -z "$ids$nets" ]; then
+              return 0
+            fi
+            echo "::error::Cannot remove everything with the label $1 on $HOST. The scratch Postgres holds a copy of production. The next drill tries again. Left, if the list could be read: ${ids//$'\n'/ } ${nets//$'\n'/ }"
+            return 1
+          }
+          SH
+
       # Docker runs on the server over SSH. The identity travels on stdin
       # into the backup container and never touches the server's disk.
       - name: Restore the newest dump into a scratch database
@@ -147,19 +177,17 @@ jobs:
           password="$(openssl rand -hex 24)"
           echo "::add-mask::$password"
 
-          # remove LABEL: only objects with that label. docker ps lists the newest
-          # first, so the claim goes last.
-          remove() {
-            local net status=0
-            docker ps -aq --filter "label=$1" | xargs -r docker rm -fv >/dev/null || status=1
-            for net in $(docker network ls -q --filter "label=$1"); do
-              docker network disconnect -f "$net" "$APP-backup" >/dev/null 2>&1 || true
-              docker network rm "$net" >/dev/null || status=1
-            done
-            return "$status"
-          }
+          # shellcheck source=/dev/null
+          . "$RUNNER_TEMP/drill-cleanup.sh"
           remove "slipway.drill.owner=$OWNER"
-          trap 'remove "slipway.drill.run=$SCRATCH" || true' EXIT
+          # A drill that failed keeps its own exit status. A drill that passed must
+          # not hide a copy of production that is still on the server.
+          finish() {
+            local status=$?
+            remove "slipway.drill.run=$SCRATCH" || [ "$status" -ne 0 ] || status=1
+            exit "$status"
+          }
+          trap finish EXIT
           labels=(--label "slipway.drill.owner=$OWNER" --label "slipway.drill.run=$SCRATCH")
 
           # Each app drills from its own repo, and a concurrency group ends at
@@ -229,8 +257,12 @@ jobs:
       - name: Remove what a cancelled drill left
         if: cancelled()
         run: |
+          # Without this file, the drill never started.
+          [ -f "$RUNNER_TEMP/drill-cleanup.sh" ] || exit 0
           export DOCKER_HOST="ssh://$SSH_USER@$HOST"
-          docker ps -aq --filter "label=slipway.drill.owner=$OWNER" | xargs -r docker rm -fv
+          # shellcheck source=/dev/null
+          . "$RUNNER_TEMP/drill-cleanup.sh"
+          remove "slipway.drill.owner=$OWNER"
 
       - name: Remove the secrets from the job env
         if: always()
