@@ -74,7 +74,7 @@ jobs:
       - name: shellcheck
         run: |
           shellcheck scripts/*.sh tests/*.sh images/backup/*.sh infra/modules/*/tests/*.sh \
-            tests/e2e/*.sh templates/platform/postgres/*.sh templates/service/.kamal/hooks/pre-deploy
+            tests/e2e/*.sh tests/e2e/gh templates/platform/postgres/*.sh templates/service/.kamal/hooks/pre-deploy
 
       - name: hadolint
         run: hadolint images/backup/Dockerfile
@@ -134,6 +134,8 @@ jobs:
         run: tests/plan-guard.sh
       - name: app-database
         run: tests/app-database.sh
-      # Docker, yq 4, jq, curl and python3 are part of the runner image.
+      # Docker, yq 4, jq, curl, ruby, perl and python3 are part of the runner image.
       - name: deploy-image
         run: tests/deploy-image.sh
+      - name: restore-drill
+        run: tests/restore-drill.sh
