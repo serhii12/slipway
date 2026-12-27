@@ -150,7 +150,7 @@ The workflows of this repo run these tests on every pull request, except the las
 | `scripts/plan-guard.sh` | Refuses an infra plan that harms a server or a backup without a named manual run |
 | `scripts/pin-slipway.sh` | Pins a service repo or infra repo to one Slipway commit |
 | `scripts/rollback-guard.sh`, `scripts/rollback-rules.pl` | Refuses a rollback across a migration that can break the old code |
-| `scripts/check-pins.sh` | Fails when two copies of a pinned image, tool or action differ |
+| `scripts/check-pins.sh` | Fails when two copies of the Postgres image, Syft, OpenTofu or an action pin differ |
 | `scripts/refresh-cloudflare-ips.sh` | Refreshes the Cloudflare IP list for the firewall |
 | `skills/` | Read-only agent skills: preflight, diagnose, release-check, restore-drill, maintenance |
 | `docs/` | Design, restore, host replacement, retiring an app, secret rotation and self-hosted Infisical |
@@ -283,7 +283,7 @@ Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pi
 2. Create a Hetzner project for production only.
 3. Fork or create the Slipway repo as a public repo. Service repos check out its Kamal lockfile with their own token, and servers pull its backup image without a login.
 4. Run the `backup-image` workflow on `main` of the Slipway repo. GHCR makes a new package private, and the repo's visibility does not carry over. Open the package `<slipway repo>-backup`, then set its visibility to Public.
-5. Create a private infra repo. In its settings, create the environment `infra-apply`. Set its deployment branches to `main` only.
+5. Create a private infra repo. In its settings, create the environment `infra-apply`. Set its deployment branches to `main` only. In a private repo, this needs GitHub Pro, Team or Enterprise. GitHub Free has no environments there.
 6. Read the IDs of the infra repo as in [Find the OIDC subject of a repo](#find-the-oidc-subject-of-a-repo).
 7. In the backup account, create an R2 bucket for OpenTofu state. Create two R2 API tokens for that bucket only: one with Object Read & Write, one with Object Read only.
 8. Create the provider tokens for apply:

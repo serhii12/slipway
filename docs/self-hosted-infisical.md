@@ -10,11 +10,11 @@ The open-source core is MIT-licensed. Only the folders named `ee/` have a differ
 
 Machine identity OIDC auth for GitHub Actions works in the open-source core:
 
-- The OIDC auth service is in `backend/src/domains/platform/machine-identities/ce/`, outside every `ee/` folder [5]. It has no license check.
-- The plan rules for identities refuse only custom roles without RBAC [6]. Slipway gives each identity the built-in role Viewer, so it needs no license.
+- The OIDC auth service is in `backend/src/services/identity-oidc-auth/`, outside every `ee/` folder [5]. It checks the license for auth templates and for trusted IP ranges only. Slipway uses neither.
+- The identity service refuses custom roles without a license [6]. Slipway gives each identity the built-in role Viewer, so it needs no license.
 - The GitHub guide sets the same discovery URL, issuer, subject, audience and claims for any Infisical instance [7].
 
-We checked these files at Infisical commit `d41e1f55abd8de257876e2b7f0e333f001d03e94` on 20 December 2026.
+We checked these files at the pinned version, `v0.167.26`, on 27 December 2026. Newer versions move them to other folders.
 
 Some features are off without a license [4]. Slipway uses none of them. They include audit logs, point-in-time recovery, secret rotation, SAML and OIDC sign-in for people, and custom roles.
 
@@ -29,7 +29,7 @@ Some features are off without a license [4]. Slipway uses none of them. They inc
 
 ## What you need
 
-- A server in `servers` in `terraform.tfvars`, for example `secrets-1`. Infisical's guide gives 4 GB of memory to each Infisical container in production [10]. A `cpx32` (4 vCPU, 8 GB) has room for all of it. The limits are Infisical 2 GB, Postgres 1 GB, Redis 256 MB and the backup 128 MB.
+- A server in `servers` in `terraform.tfvars`, for example `secrets-1`. A `cpx32` (4 vCPU, 8 GB) holds the limits of the template: Infisical 2 GB, Postgres 1 GB, Redis 256 MB and the backup 128 MB. This is below Infisical's guide. For a small deployment, the guide gives 4 GB to each of 2 or more Infisical containers, 8 GB to Postgres and 4 GB to Redis [10]. Slipway runs one container for a few CI logins a day. No live run has tested these limits.
 - HTTPS certificates turned on in the Tailscale admin console, under DNS. The certificate name is published in the public Certificate Transparency logs, so the name `<server>.<tailnet>.ts.net` becomes public. The address stays private.
 - A password manager that is not Infisical. The values that start Infisical cannot live inside it.
 
@@ -77,7 +77,7 @@ Some features are off without a license [4]. Slipway uses none of them. They inc
    ```
 
 10. Open `https://<server>.<tailnet>.ts.net`. Create the admin account. In the server admin console, turn off sign-ups for everyone else.
-11. Re-create the projects and the machine identities as in the README. The identities use OIDC auth with the same subjects and claims as on Infisical Cloud. Copy each secret value from the cloud projects.
+11. Re-create the projects and the machine identities as in the README. The identities use OIDC auth with the same subjects and claims as on Infisical Cloud. The new projects get new slugs [15]. Put them in the `INFISICAL_..._PROJECT` variables of each repo, and the new identity IDs in the `INFISICAL_..._IDENTITY_ID` variables. Copy each secret value from the cloud projects.
 12. Point the workflows at the new instance. In each service repo and in the infra repo, set the GitHub variable `INFISICAL_API_URL` to `https://<server>.<tailnet>.ts.net`. Each reusable workflow passes it to the `domain` input of the Infisical action [12]. A caller can also set the input `infisical_url`, which wins over the variable. Without either, the workflows use `https://app.infisical.com`.
 13. In Tailscale, give the federated identity `infra-plan` the scope `auth_keys` next to `all:read`, and the tag `tag:ci-infra-plan`, or your own `infra_plan_ci` tag. Without them, plan and drift cannot join the tailnet, so they cannot reach Infisical. The identity `infra-apply` mints `tag:ci-infra` already, because `tag:slipway-infra` owns that tag.
 14. Run each app's deploy workflow and the infra workflow once. Each must read its secrets from the new instance.
@@ -302,9 +302,9 @@ Postgres and Redis upgrades follow the same steps. A Postgres major upgrade also
 1. Infisical, Pricing. https://infisical.com/pricing (read 20 December 2026)
 2. Infisical repository, LICENSE. https://github.com/Infisical/infisical/blob/main/LICENSE
 3. Infisical Docs, Self-hosted licensing. https://infisical.com/docs/self-hosting/ee
-4. Infisical repository, default features without a license, `getDefaultOnPremFeatures`. https://github.com/Infisical/infisical/blob/main/backend/src/domains/platform/license/ee/services/license-policy/default-features.ts
-5. Infisical repository, OIDC auth service for machine identities. https://github.com/Infisical/infisical/tree/main/backend/src/domains/platform/machine-identities/ce/services/oidc-auth
-6. Infisical repository, identity plan rules (`CUSTOM_ROLE_NEEDS_RBAC`). https://github.com/Infisical/infisical/blob/main/backend/src/domains/platform/machine-identities/ce/services/helpers/identity-plan-rules.ts
+4. Infisical repository, default features without a license, `getDefaultOnPremFeatures`. https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/domains/platform/license/ee/services/license-policy/default-features.ts
+5. Infisical repository, OIDC auth service for machine identities. https://github.com/Infisical/infisical/tree/v0.167.26/backend/src/services/identity-oidc-auth
+6. Infisical repository, identity service (custom roles need RBAC). https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/services/identity/identity-service.ts and https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/services/identity-v2/identity-service.ts
 7. Infisical Docs, OIDC auth for GitHub. https://infisical.com/docs/documentation/platform/identities/oidc-auth/github
 8. Docker Docs, Linux post-installation steps. https://docs.docker.com/engine/install/linux-postinstall/
 9. Tailscale Docs, Tailscale Serve. https://tailscale.com/kb/1312/serve

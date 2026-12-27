@@ -135,9 +135,9 @@ A workflow on `main` that can use the app's identity can still mint a reusable o
 
 ### Secrets reach only the step that needs them
 
-Kamal and its gems come from `kamal/Gemfile.lock`, which records a SHA-256 checksum for each gem [64]. The workflow installs them with the `frozen` setting, so Bundler installs the lockfile exactly or fails [64]. Bundler 4 rejects the old `--frozen` flag and points to this setting. The install runs before any secret exists.
+Kamal and its gems come from `kamal/Gemfile.lock`, which records a SHA-256 checksum for each gem [64]. The workflow installs them with the `frozen` setting, so Bundler installs the lockfile exactly or fails [64]. Bundler 4 rejects the old `--frozen` flag and points to this setting. The install runs before the app secrets arrive. It is not the first step with a credential. The deploy has logged in to GHCR with the job's `GITHUB_TOKEN` by then, and the rollback has joined the tailnet.
 
-The Infisical action can export to the job env only. Its file mode writes `KEY='value'` lines without escaping and does not mask the values in the log. So the workflow records the job env names before the secrets arrive. Right after Kamal, a step blanks every name that the action added. No later step or post step sees the secrets. The infra workflow does the same after the plan, the drift check or the apply.
+The Infisical action can export to the job env only. Its file mode writes `KEY='value'` lines without escaping and does not mask the values in the log. So the workflow records the job env names before the secrets arrive. Right after Kamal, a step blanks every name that the action added. No later step or post step sees them. A secret with the name of a variable that the job had before is not blanked, so do not give a secret such a name. The infra workflow does the same after the plan, the drift check or the apply.
 
 A reusable workflow can check out its own source with `job.workflow_repository` and `job.workflow_sha` [47]. Slipway checks out only `kamal/` and `scripts/` of the exact commit that runs. It does so after the build, so the app's build context never holds them.
 
@@ -147,7 +147,7 @@ A pull request job gets a subject that ends in `:pull_request` [50]. `tofu plan`
 
 - Plan and drift use the plan identities. They hold read-only provider tokens and an Object Read only token for the state bucket. They run with `-lock=false`, because they cannot write the lock file.
 - The plan identities trust any ref of the infra repo, after the repo ID. They can read state, and the state passphrase decrypts it. State holds the server auth keys, which are single-use and dead after one hour, and the origin pull key when it is set.
-- Apply runs only on `main`, after a push or a manual run. It runs in the GitHub environment `infra-apply`. The environment admits `main` only, and it can require a reviewer [63]. Its job has the subject `...:environment:infra-apply` [50], which is the only subject that the apply identities trust.
+- Apply runs only on `main`, after a push or a manual run. It runs in the GitHub environment `infra-apply`. The environment admits `main` only, and it can require a reviewer. In a private repo, the branch rule needs GitHub Pro, Team or Enterprise, and a required reviewer needs Enterprise [63]. Its job has the subject `...:environment:infra-apply` [50], which is the only subject that the apply identities trust.
 
 ## A destructive plan needs a named run
 
@@ -374,7 +374,7 @@ In January 2017, GitLab lost production data, and then found that its backups ha
 
 1. The backup image is built from the same Postgres image as the database. It logs in as the app's `<db>_backup` role, which can only read, and only in the app's own database.
 2. Each run pings Healthchecks.io at start and at success. A missed ping raises an alert, even when mail is broken [27].
-3. A monthly drill restores the newest dump into a throwaway Postgres with `pg_restore --exit-on-error` [28] and compares it with the receipt taken at backup time. The throwaway Postgres is never `platform-db`, so a drill cannot touch the live data of any app. The drill and the restore runbook use the same flag, and neither uses `--single-transaction`. A single-transaction restore holds a lock on every table and index until it commits. In our test at the default lock table size, it restored none of 3,000 tables, and `--exit-on-error` restored all of them. Both restore into a new database, so a restore that stops leaves nothing to clean up but that database.
+3. A monthly drill restores the newest dump into a throwaway Postgres with `pg_restore --exit-on-error` [28] and compares it with the receipt taken at backup time. The throwaway Postgres is never `platform-db`, so a drill cannot touch the live data of any app. The drill and [restore.md](restore.md) use the same flag, and neither uses `--single-transaction`. Only the [empty-server restore of Infisical](self-hosted-infisical.md#restore-infisical-on-an-empty-server) still does. A single-transaction restore holds a lock on every table and index until it commits. In our test at the default lock table size, it restored none of 3,000 tables, and `--exit-on-error` restored all of them. Both restore into a new database, so a restore that stops leaves nothing to clean up but that database.
 
 Dumps are encrypted with age to a public key [29]. The private key lives in Infisical and reaches the drill on stdin only. R2 has no object versioning [30], so a bucket lock blocks delete and overwrite. The lock lasts at least 35 days, so every dump outlives the next monthly drill. A lock wins over lifecycle rules, so the 42-day expiry never removes a locked dump [31].
 
@@ -432,7 +432,7 @@ The skills in `skills/` read and report. Each lists its tools in `allowed-tools`
 
 ## Pins have one source of truth
 
-Dependabot moves one copy of each pin, after a 7-day cooldown. Its Docker update ignores new Postgres majors, because pg_dump must match the database major. `scripts/check-pins.sh` fails CI when another copy of the Postgres digest, the Syft version or the OpenTofu version differs. It also fails when an action has no full SHA pin with a version comment. Two files that pin one action to different SHAs also fail it.
+Dependabot moves one copy of each pin, after a 7-day cooldown. Its Docker update ignores new Postgres majors, because Slipway keeps pg_dump on the major of the database. Postgres itself asks for less: pg_dump refuses a newer server, but it can dump an older one [65]. `scripts/check-pins.sh` fails CI when another copy of the Postgres digest, the Syft version or the OpenTofu version differs. It also fails when an action has no full SHA pin with a version comment. Two files that pin one action to different SHAs also fail it.
 
 The infra workflow runs `tofu init -lockfile=readonly` [79]. The infra repo commits `.terraform.lock.hcl`, and init fails when the file is missing or names another provider version. So a new provider reaches the write credentials only after a merge. A pull request can change the file too, but its plan holds read-only credentials.
 

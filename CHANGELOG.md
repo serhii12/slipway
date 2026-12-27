@@ -113,6 +113,9 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - The docs say that all apps on a zone share one origin TLS key, and name the option of one certificate per app host.
 - [docs/design.md](docs/design.md#how-many-apps-fit-on-one-server) counts the memory of a deploy. With the full number of apps, a deploy fits under the caps on a CPX22 only.
 - [docs/design.md](docs/design.md#what-a-passing-drill-proves) says what a passing drill proves, and why a green check and a red job can both be true.
+- The docs say that a private infra repo needs GitHub Pro, Team or Enterprise for the environment `infra-apply`.
+- [docs/self-hosted-infisical.md](docs/self-hosted-infisical.md) describes the pinned Infisical version, and says that its memory limits are below Infisical's guide.
+- The docs are exact about what `scripts/check-pins.sh` compares, which credentials exist before Kamal installs, and which secrets the job blanks.
 
 ### Added
 
