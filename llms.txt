@@ -7,7 +7,8 @@
 - [README](README.md): what the kit does, the values an adopter sets, platform setup and adoption steps
 - [Design](docs/design.md): the reason for each rule, with public sources
 - [Restore](docs/restore.md): restore a production database from an encrypted dump
-- [Host replacement](docs/host-replacement.md): replace a server through the infra workflow, with a break-glass path
+- [Host replacement](docs/host-replacement.md): unlock, replace, resize or remove a server through the infra workflow, with steps for a failed replacement, a tainted server and the server of a self-hosted Infisical
+- [Retire an app](docs/retire-an-app.md): cut off an app's CI in an emergency, or retire the app and keep its backups
 - [Secret rotation](docs/secret-rotation.md): every secret with owner, scope, rotate-by date and procedure
 - [Self-hosted Infisical](docs/self-hosted-infisical.md): run the open-source Infisical on the tailnet before the second app
 - [AGENTS.md](AGENTS.md): rules for coding agents that change this repo
@@ -18,7 +19,7 @@
 - [deploy.yml](.github/workflows/deploy.yml): reusable build, smoke test, push, provenance and SBOM attestation, verify, kamal deploy and public SHA check
 - [rollback.yml](.github/workflows/rollback.yml): reusable guarded kamal rollback
 - [restore-drill.yml](.github/workflows/restore-drill.yml): reusable monthly restore drill
-- [infra.yml](.github/workflows/infra.yml): reusable OpenTofu plan, apply and drift check
+- [infra.yml](.github/workflows/infra.yml): reusable OpenTofu plan, apply and drift check, with a guard on destructive plans and named runs on the default branch only
 - [backup-image.yml](.github/workflows/backup-image.yml): builds, tests, publishes and attests the backup image
 
 ## Code
@@ -27,6 +28,7 @@
 - [OpenTofu modules](infra/modules): Hetzner server, tailnet policy, Cloudflare DNS, TLS, WAF and rate limit, R2 backups, GitHub rules
 - [pin-slipway.sh](scripts/pin-slipway.sh): pins a caller repo to one Slipway commit
 - [rollback-guard.sh](scripts/rollback-guard.sh): refuses a rollback across a migration that can break the old code
+- [plan-guard.sh](scripts/plan-guard.sh): refuses a plan that harms a server without a named manual run, or that deletes a backup or weakens its lock
 - [check-pins.sh](scripts/check-pins.sh): fails when two copies of a pin differ
 - [app-database.sh](scripts/app-database.sh): makes one app's database and roles on the shared Postgres
 - [Kamal lockfile](kamal/Gemfile.lock): the Kamal version and its gems with checksums

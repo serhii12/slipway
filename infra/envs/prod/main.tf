@@ -1,5 +1,6 @@
 terraform {
-  required_version = ">= 1.10"
+  # The r2-backups module needs lifecycle { destroy = false }, new in 1.12.
+  required_version = ">= 1.12"
 
   required_providers {
     hcloud     = { source = "hetznercloud/hcloud", version = "~> 1.72" }
@@ -63,8 +64,11 @@ resource "hcloud_ssh_key" "operator" {
 
 locals {
   # Each app deploys from one repo to one server. The tailnet lets that
-  # repo's CI reach that server only.
-  ci_apps = { for app in var.apps : app.name => { repo = app.repo, servers = [app.server] } }
+  # repo's CI reach that server only. An app with ci_enabled = false stays in
+  # var.apps to keep its DNS record and its managed bucket. Without its entry,
+  # the record is deleted and OpenTofu forgets the bucket, with its dumps in it.
+  # The module gets every app, so it can refuse one repo for two of them.
+  ci_apps = { for app in var.apps : app.name => { repo = app.repo, servers = [app.server], ci_enabled = app.ci_enabled } }
 }
 
 module "tailnet" {
@@ -76,6 +80,8 @@ module "tailnet" {
   ci_tag_prefix             = var.tailscale_tags.ci_prefix
   agent_tag                 = var.tailscale_tags.agent
   dev_tag                   = var.tailscale_tags.dev
+  infra_ci_tag              = var.tailscale_tags.infra_ci
+  infra_plan_ci_tag         = var.tailscale_tags.infra_plan_ci
   ci_apps                   = local.ci_apps
   slipway_repo              = var.slipway_repo
   infisical_server          = var.infisical_server
@@ -94,6 +100,7 @@ module "server" {
   server_tags            = [var.tailscale_tags.server, module.tailnet.server_tags[each.key]]
   cloudflare_ips         = var.cloudflare_ips
   allow_tailscale_direct = var.allow_tailscale_direct
+  delete_protection      = each.value.delete_protection
   labels                 = { managed-by = "slipway", env = "prod" }
 
   # The server tags need an owner in the policy before a key can carry them.

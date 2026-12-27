@@ -11,7 +11,7 @@ Use `curl` for GET requests only. Never pass `-X`, `-d`, `--data`, `-F`, `-T` or
 Work from the outside in. Stop at the first layer that fails.
 
 1. Public URL: `curl -sS -o /dev/null -w '%{http_code}' https://<host>/up` and `curl -sS https://<host>/version.json`.
-2. Last deploy run: `gh run view <id> --log-failed`. Name the step that failed.
+2. Last deploy run: `gh run view <id> --log-failed`. Name the step that failed. If the job cannot join the tailnet, check `ci_enabled` of the app in the infra repo's `apps.auto.tfvars.json`. `false` cuts off its CI. After a change back to `true`, `TS_CLIENT_ID` and `TS_AUDIENCE` need new values.
 3. Proxy: `kamal proxy details`.
 4. App container: `kamal app details`, then `kamal app logs --lines 200`.
 5. Database: the shared Postgres of the server is `platform-db`, in the infra repo's `platform/`. There run `kamal accessory details db -d <server>`, then `kamal accessory logs db -d <server> --lines 100`. A slow query of another app on the same server shows here too.

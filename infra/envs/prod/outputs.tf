@@ -15,5 +15,5 @@ output "ts_audiences" {
 
 output "backup_buckets" {
   description = "App name to its R2 bucket, the R2_BUCKET of its backup accessory."
-  value       = { for app in keys(module.backups) : app => "${var.backup_bucket_prefix}-${app}" }
+  value       = { for app, b in module.backups : app => b.bucket_name }
 }

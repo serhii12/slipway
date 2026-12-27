@@ -63,6 +63,10 @@ resource "hcloud_server" "this" {
   firewall_ids = [hcloud_firewall.web.id]
   labels       = var.labels
 
+  # The shared Postgres lives on this disk. Hetzner requires the same value for both.
+  delete_protection  = var.delete_protection
+  rebuild_protection = var.delete_protection
+
   user_data = templatefile("${path.module}/cloud-init.yaml", {
     hostname     = var.name
     ts_auth_key  = tailscale_tailnet_key.this.key
@@ -77,7 +81,12 @@ resource "hcloud_server" "this" {
   # A user_data change would force a new server, and the key inside it is
   # dead after an hour anyway. Rebuild on purpose with -replace on both
   # the key and the server (docs/host-replacement.md).
+  #
+  # A rotated operator key gets a new Hetzner ID, and an ssh_keys change also
+  # forces a new server, which would delete every database on the disk. So an
+  # existing server keeps the old key in authorized_keys until an operator
+  # changes it there by hand.
   lifecycle {
-    ignore_changes = [user_data]
+    ignore_changes = [user_data, ssh_keys]
   }
 }

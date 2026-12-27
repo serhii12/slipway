@@ -1,6 +1,6 @@
 # Restore production from a dump
 
-Use this procedure when an app database is lost or damaged and you must put back a nightly dump.
+Use this procedure when an app database is lost or damaged and you must put back a nightly dump. For the database of a self-hosted Infisical, use [self-hosted-infisical.md](self-hosted-infisical.md#restore-infisical).
 
 The app database is on the server's shared Postgres, `platform-db`, next to the databases of other apps. The procedure touches only this app's database. It restores into a new database first. It swaps the names only after the new copy matches its receipt. The damaged database stays on disk until you delete it.
 
@@ -80,10 +80,10 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
 8. Compare the receipts. The receipt was taken in the same snapshot as the dump, so they must match exactly.
 
    ```sh
-   diff expected.txt restored.txt && echo "receipt matches"
+   grep '^migration=.' expected.txt && diff expected.txt restored.txt && echo "receipt matches"
    ```
 
-   If they differ, or if the `migration=` line is empty, stop. Drop `${DB}_restore`, pick another dump and go back to step 4.
+   If you do not see "receipt matches", stop. Two empty files are no match: then a command in step 6 or 7 failed. Drop `${DB}_restore`, pick another dump and go back to step 4.
 
 9. From the app repo, show the maintenance page and stop the app.
 

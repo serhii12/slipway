@@ -40,12 +40,13 @@ Status: the workflows, the infrastructure code and the backup scripts pass lint,
 | `templates/infisical/` | A self-hosted Infisical, for your private infra repo |
 | `templates/infra-repo/` | Workflow for your private infra repo |
 | `scripts/app-database.sh` | Makes or updates one app's database and roles on the shared Postgres |
+| `scripts/plan-guard.sh` | Refuses an infra plan that harms a server or a backup without a named manual run |
 | `scripts/pin-slipway.sh` | Pins a service repo or infra repo to one Slipway commit |
 | `scripts/rollback-guard.sh` | Refuses a rollback across a migration that can break the old code |
 | `scripts/check-pins.sh` | Fails when two copies of a pinned image, tool or action differ |
 | `scripts/refresh-cloudflare-ips.sh` | Refreshes the Cloudflare IP list for the firewall |
 | `skills/` | Read-only agent skills: preflight, diagnose, release-check, restore-drill, maintenance |
-| `docs/` | Design, restore, host replacement, secret rotation and self-hosted Infisical |
+| `docs/` | Design, restore, host replacement, retiring an app, secret rotation and self-hosted Infisical |
 
 ## Who can do what
 
@@ -64,7 +65,7 @@ Each trust boundary has its own credentials. No service repo holds a credential 
 | `<db>_backup`, in Postgres | the app's backup container | read the app's own database |
 | the Postgres superuser | a person, with `docker exec -u postgres platform-db` on the server | every database on that server. It cannot log in over the network. |
 
-No Postgres role of one app can log in to the database of another app. `<db>` is the app name with dashes changed to underscores. An app name must not end in `-app`, `-owner` or `-backup`. Those endings would give two apps the same role name.
+No Postgres role of one app can log in to the database of another app. `<db>` is the app name with dashes changed to underscores. An app name must not end in `-app`, `-owner` or `-backup`. Those endings would give two apps the same role name. With the default Tailscale tags, the names `infra` and `infra-plan` are taken too.
 
 The `deploy` user is in the `docker` group, which is root on that server. Through it, an app's CI can reach every container on its server, the shared Postgres included. Thus apps that must not reach each other need separate servers. See [docs/design.md](docs/design.md).
 
@@ -87,14 +88,18 @@ Slipway hardcodes no account. You set these values.
 | `INFISICAL_PLAN_IDENTITY_ID`, `INFISICAL_PLAN_PROJECT`, `INFISICAL_APPLY_IDENTITY_ID`, `INFISICAL_APPLY_PROJECT` | GitHub variables in the infra repo |
 | `TS_INFRA_PLAN_CLIENT_ID`, `TS_INFRA_PLAN_AUDIENCE`, `TS_INFRA_CLIENT_ID`, `TS_INFRA_AUDIENCE` | GitHub variables in the infra repo |
 | Servers, types, locations | `servers` in `terraform.tfvars` |
+| Delete and rebuild protection of a server | `delete_protection` of the server in `servers`, default `true`. Set `false` only to replace or remove it. |
+| Server to unlock, resize, replace or delete | Inputs `unlock_server`, `resize_server`, `replace_server` and `destroy_server` of a manual infra run on the default branch. Set at most one. Unlock a server before you replace or delete it. See [docs/host-replacement.md](docs/host-replacement.md). |
+| `HC_DRIFT_URL` | Optional. A Healthchecks.io ping URL in the Infisical project `slipway-infra-plan`. The nightly drift job pings it. |
 | Self-hosted Infisical server | `infisical_server` in `terraform.tfvars`. Empty means Infisical Cloud. |
 | Shared Postgres and collector of each server | `platform/config/deploy.yml` and `platform/config/deploy.<server>.yml` in the infra repo, from `templates/platform/` |
 | Apps, host names, servers, repo IDs | `apps` in `apps.auto.tfvars.json` |
+| CI access of an app | `ci_enabled` of the app in `apps.auto.tfvars.json`, default `true`. `false` removes its Tailscale identity and keeps its DNS record and bucket. |
 | Slipway repo | `slipway_repo` in `terraform.tfvars` |
 | Zone ID, backup account ID, bucket prefix | `terraform.tfvars` |
 | WAF ruleset, rate limit | `waf_managed_ruleset` and `rate_limit` in `terraform.tfvars`. The defaults fit the Cloudflare Free plan. |
 | Authenticated Origin Pulls certificate | `TF_VAR_origin_pull_certificate`. Leave it unset until the origin verifies it. See [docs/design.md](docs/design.md). |
-| Tailscale tags | `tailscale_tags` in `terraform.tfvars` |
+| Tailscale tags | `tailscale_tags` in `terraform.tfvars`. Each tag starts with `tag:`, and no two are the same. |
 | State bucket and endpoint | `backend.hcl` |
 | Kamal service, host, bucket, age public key, migrations table | `config/deploy.yml` from `templates/service/` |
 | Migrate command | `migrate_command` in `.kamal/hooks/pre-deploy` from `templates/service/` |
@@ -131,7 +136,7 @@ Only the plan subject has a wildcard, and only after the repo ID. The plan ident
 
 ## Set up the platform once
 
-Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pins.sh` need bash 4 or newer. On macOS, run `brew install bash`. Keep the filled-in infra files in a private repo. Account IDs are not secrets, but they map your setup.
+Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pins.sh` need bash 4 or newer. On macOS, run `brew install bash`. The infra code needs OpenTofu 1.12 or newer. The infra workflow installs its own. Keep the filled-in infra files in a private repo. Account IDs are not secrets, but they map your setup.
 
 1. Create two Cloudflare accounts: one serves traffic, one holds backups and OpenTofu state.
 2. Create a Hetzner project for production only.
@@ -147,14 +152,14 @@ Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pi
    - GitHub, only if OpenTofu manages repo rules: a fine-grained token with Administration read and write on the service repos.
 9. Create the same tokens for plan with read access only. Use a Hetzner Read token and the Cloudflare groups above with Read. The GitHub token gets Administration read-only.
 10. In Infisical, create the project `slipway-infra-apply` with the environment `prod`. At `/`, add `HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the Object Read & Write state token), `TF_VAR_state_passphrase` (at least 16 characters) and `GITHUB_ADMIN_TOKEN`.
-11. Create the project `slipway-infra-plan` with the environment `prod`. At `/`, add the read-only tokens with the same names, the same `TF_VAR_state_passphrase`, and `GITHUB_READ_TOKEN`.
+11. Create the project `slipway-infra-plan` with the environment `prod`. At `/`, add the read-only tokens with the same names, the same `TF_VAR_state_passphrase`, and `GITHUB_READ_TOKEN`. To hear about drift, create a daily check in Healthchecks.io and add its ping URL as `HC_DRIFT_URL`.
 12. Create the Infisical machine identity `infra-apply` with OIDC auth. Set the discovery URL and the issuer to `https://token.actions.githubusercontent.com`. Set the subject to the infra apply subject and the audience to `https://github.com/OWNER`. Add the claim `job_workflow_ref` with the value `OWNER/slipway/.github/workflows/infra.yml@*`. Add it to the project `slipway-infra-apply` with the role Viewer, and to no other project.
 13. Create the identity `infra-plan` in the same way, with the infra plan subject. Add it to the project `slipway-infra-plan` with the role Viewer, and to no other project.
 14. In the infra repo, set the variables `INFISICAL_APPLY_IDENTITY_ID`, `INFISICAL_APPLY_PROJECT`, `INFISICAL_PLAN_IDENTITY_ID` and `INFISICAL_PLAN_PROJECT`.
 15. In the Tailscale policy file, add `"tag:slipway-infra": ["autogroup:admin"]` to `tagOwners`. The infra identity carries this tag, and it owns the server and CI tags.
 16. In Tailscale, create the federated identity `infra-apply` for the issuer `https://token.actions.githubusercontent.com`. Set the infra apply subject. Give it the scopes `policy_file`, `auth_keys` and `federated_keys`, and the tag `tag:slipway-infra`. Put its client ID and audience in the infra repo variables `TS_INFRA_CLIENT_ID` and `TS_INFRA_AUDIENCE`.
 17. Create the federated identity `infra-plan` with the infra plan subject and the scope `all:read`. Put its client ID and audience in `TS_INFRA_PLAN_CLIENT_ID` and `TS_INFRA_PLAN_AUDIENCE`.
-18. Copy `infra/envs/prod/`, `templates/infra-repo/.github/` and `scripts/refresh-cloudflare-ips.sh` into the infra repo.
+18. Copy `infra/envs/prod/`, `templates/infra-repo/.github/` and `scripts/refresh-cloudflare-ips.sh` into the infra repo. Commit `infra/envs/prod/.terraform.lock.hcl` with them. The workflow never changes that file, and it stops when the file is missing. After you change a provider version, run `tofu init -upgrade -backend=false`, then `tofu providers lock -platform=linux_amd64`, and commit the file.
 19. In the copied `main.tf`, change each module `source = "../../modules/<name>"` to `source = "git::https://github.com/<owner>/slipway.git//infra/modules/<name>?ref=<full-sha>"`.
 20. Copy `backend.hcl.example`, `terraform.tfvars.example` and `apps.auto.tfvars.json.example` to the same names without `.example`. Fill in every `<...>` value.
 21. In the infra repo, run `scripts/pin-slipway.sh --write <tag or SHA>` from a Slipway checkout. Pass the infra repo folder as the last argument.
@@ -204,7 +209,7 @@ Do these steps for each new app, in its own repo. The app must already serve `GE
     DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>
     ```
 
-17. From the service repo, boot the backup accessory once with Kamal 2.13.0. Kamal logs in to GHCR on the server before each boot, so it needs a token with `read:packages`. Log out after the boot, so that no long-lived token stays on the server.
+17. From the service repo, boot the backup accessory once with Kamal 2.13.0. Kamal logs in to GHCR on the server before each boot, so it needs a token with `read:packages`. Log out after the boot, so that no long-lived token stays on the server. If the app comes back after a retirement, do not boot. Follow [docs/retire-an-app.md](docs/retire-an-app.md#bring-an-app-back-under-the-same-name).
 
     ```sh
     gh auth refresh -s read:packages
@@ -223,11 +228,12 @@ Do these steps for each new app, in its own repo. The app must already serve `GE
 
 - Roll back: run the `rollback` workflow in the service repo on `main`, with the last good SHA and the app name as confirmation. It refuses to cross a migration that can break the old code.
 - Restore a database: [docs/restore.md](docs/restore.md).
-- Replace a server: [docs/host-replacement.md](docs/host-replacement.md).
+- Replace, resize or remove a server: [docs/host-replacement.md](docs/host-replacement.md). Each needs a manual infra run that names the server. A replacement or a delete needs an unlock run first. Change one server at a time.
+- Cut off an app's CI, or retire an app: [docs/retire-an-app.md](docs/retire-an-app.md). The backups stay.
 - Rotate a secret: [docs/secret-rotation.md](docs/secret-rotation.md).
 - Run a backup by hand: `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`. Without the setting, the run first waits for the nightly start delay of that app, up to 30 minutes.
 - Upgrade the shared Postgres to a new minor: change the digest in `platform/config/deploy.yml`, then `kamal accessory reboot db -d <server>`. Every app on that server loses its database for the restart. Pick a quiet hour.
-- Upgrade Slipway: run `scripts/pin-slipway.sh` with the new tag. It moves every pin, checks that the backup image exists and, when `gh` is installed and signed in, verifies its provenance.
+- Upgrade Slipway: read [CHANGELOG.md](CHANGELOG.md), then run `scripts/pin-slipway.sh` with the new tag. It does not update the files that you copied. It moves every pin, checks that the backup image exists and, when `gh` is installed and signed in, verifies its provenance.
 - After a Kamal upgrade: run `kamal proxy reboot` once per server.
 
 ## What is not verified yet
@@ -257,7 +263,22 @@ These items need a live run on a throwaway server.
 - The default-branch check of `scripts/pin-slipway.sh` against GitHub. The tests use local repos.
 - The 60-second `statement_timeout` under a real app. A request that needs a longer query fails until you raise the flag.
 - A self-hosted Infisical with `tailscale serve`, the Infisical action and OIDC auth over the tailnet.
+- A restore of a self-hosted Infisical onto a new server, with Kamal, R2 and `tailscale serve`.
 - The infra plan identity with the `auth_keys` scope and `tag:ci-infra-plan`, for a self-hosted Infisical.
+- The plan guard on a plan of real infrastructure, and its checkout through `job.workflow_*` in the infra workflow. The tests use small plan documents and mock providers.
+- The four server inputs, the failed apply after the merge, and the job summary of a named run, and the warning and job summary on a pull request.
+- Hetzner refusing to delete a protected server through the provider. The plan guard stops such a plan before the apply.
+- A replacement that stops after the delete, and the second run that finishes it.
+- A resize in place: the power cut, if the server powers on again, the bigger disk, and Postgres and the apps coming back.
+- Removing a server while its device is still on the tailnet with its tag.
+- Forgetting a real R2 bucket, its lock and its lifecycle rule, and importing the bucket again.
+- `ci_enabled: false` on a real tailnet, and if a session that is already open ends with it.
+- Every step in [docs/retire-an-app.md](docs/retire-an-app.md).
+- `tofu init -lockfile=readonly` with all four providers on a GitHub runner. It passed on macOS.
+- The blanked job env in the infra workflow, and the drift ping.
+- The tailnet policy test that denies servers the self-hosted Infisical.
+- cloud-init on a real server with the `json-file` log driver and `tailscale set --auto-update`.
+- The new operator key in `authorized_keys` of an existing server.
 
 ## Contributing and security
 

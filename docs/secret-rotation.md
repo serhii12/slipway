@@ -69,6 +69,7 @@ The infra plan identity reads this project from any ref of the infra repo, pull 
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | platform owner | object read on the state bucket only | 90 days after creation |
 | `TF_VAR_state_passphrase` | platform owner | the same value as in `slipway-infra-apply` | with the apply copy |
 | `GITHUB_READ_TOKEN` | platform owner | repository administration, read-only, on the listed service repos | when GitHub expires it, at most 90 days |
+| `HC_DRIFT_URL` (optional) | platform owner | one Healthchecks.io check. The nightly drift job pings it. | only after a leak |
 
 ## Values that need no rotation
 
@@ -105,14 +106,44 @@ The app's open connections keep working after a password change, because Postgre
 
 ### CI access to a server
 
-CI has no SSH key. To cut off one app's CI at once, remove its identity in the Tailscale admin console, or remove the app from `apps.auto.tfvars.json` and apply. Then remove the app's `tag:ci-<app>` devices from the tailnet.
+CI has no SSH key. The app's Tailscale identity gives the access.
+
+If the repo leaked or misbehaves, follow [retire-an-app.md](retire-an-app.md#cut-off-an-apps-ci-in-an-emergency). It closes GitHub Actions, Infisical, Tailscale and R2 in the right order.
+
+To close only the tailnet, with no emergency:
+
+1. Set `"ci_enabled": false` for the app in `apps.auto.tfvars.json` and merge. The apply deletes the app's Tailscale identity and its access in the tailnet policy. The DNS record and the backup bucket stay.
+2. In the Tailscale admin console, revoke the auth keys and remove the devices with the tag `tag:ci-<app>`.
+
+Until you set it to `true` again, the app's repo cannot deploy, roll back or run the restore drill. After that, the app has a new identity, so copy the new `ts_client_ids` and `ts_audiences` values into `TS_CLIENT_ID` and `TS_AUDIENCE` of the service repo.
+
+Do not remove the app from `apps.auto.tfvars.json` to cut off its CI. That deletes its DNS record and makes OpenTofu forget its backup bucket.
+
+### The operator SSH key
+
+`operator_public_key` is for OpenSSH when Tailscale SSH is off. Nothing else has a key on the server. OpenTofu ignores a new key on an existing server, because the provider would replace the server for it. So you change each existing server by hand.
+
+1. Make a new key pair. Put the public key in `operator_public_key` in `terraform.tfvars` and open a pull request. The plan must replace `hcloud_ssh_key.operator` and change no server. Merge it. New servers get the new key.
+2. On each existing server, read the keys of `deploy`. Only the operator key belongs there.
+
+   ```sh
+   ssh deploy@<server> cat .ssh/authorized_keys
+   ```
+
+3. Write the new public key over the old one.
+
+   ```sh
+   ssh deploy@<server> 'cat > .ssh/authorized_keys' <new-key.pub
+   ```
+
+4. Read the file again. It must hold the new key only. Then delete the old private key.
 
 ### The R2 backup token
 
 1. In Cloudflare, create a new R2 token with Object Read & Write on the bucket `<prefix>-<app>` only.
 2. Update both `RCLONE_CONFIG_R2_*` values in the Infisical project `<app>`.
 3. Reboot the backup accessory of that app as in the database procedure, step 5.
-4. Run the backup once by hand: `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`. The setting skips the nightly start delay.
+4. Run the backup once by hand: `ssh deploy@<server> docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`. The setting skips the nightly start delay. It must end without an error, and the backup check in Healthchecks.io must show the ping. If not, stop and keep the old token.
 5. Delete the old token in Cloudflare.
 
 ### The age identity

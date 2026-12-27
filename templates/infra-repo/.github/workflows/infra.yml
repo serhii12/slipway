@@ -2,31 +2,59 @@
 #
 # plan and drift use the read-only identities (INFISICAL_PLAN_*, TS_INFRA_PLAN_*).
 # apply runs in the GitHub environment infra-apply. Its deployment branch
-# rule admits main only, and only that environment's OIDC subject can use
+# rule admits the default branch only, and only that environment's OIDC subject can use
 # the apply identities (INFISICAL_APPLY_*, TS_INFRA_*).
 #
-# A manual run can plan or apply, and can replace one server
-# (docs/host-replacement.md). Set the repo variable INFISICAL_API_URL only
-# for a self-hosted Infisical (docs/self-hosted-infisical.md).
+# A manual run can plan or apply. It can also name one server for one step:
+# unlock_server turns its delete protection off, resize_server changes its type
+# in place, replace_server replaces it (docs/host-replacement.md), and
+# destroy_server deletes one that is no longer in servers. Before a replacement
+# or a delete, unlock in a run of its own. A resize needs no unlock. A named run
+# works on the default branch only, and its plan must hold exactly that change.
+#
+# A pull request cannot name a server. When it needs a named run, its plan
+# passes with a warning, and the job summary says which input to set. After the
+# merge, the apply of that push fails on purpose. Start the manual apply right
+# away. Until then every other merged infra change waits too, because each apply
+# plans the whole environment.
+#
+# Set the repo variable INFISICAL_API_URL only for a self-hosted Infisical
+# (docs/self-hosted-infisical.md).
 name: infra
 
 on:
   pull_request:
-    paths: ["infra/**"]
+    # This file too: a new Slipway pin changes how the plan and apply run.
+    paths: ["infra/**", ".github/workflows/infra.yml"]
   push:
+    # A trigger takes no expression. If your default branch has another name,
+    # change it here. The apply job checks the real default branch.
     branches: [main]
-    paths: ["infra/**"]
+    # This file too: a new Slipway pin changes how the plan and apply run.
+    paths: ["infra/**", ".github/workflows/infra.yml"]
   schedule:
     - cron: "41 2 * * *"
   workflow_dispatch:
     inputs:
       mode:
-        description: plan shows the change. apply makes it, on main only.
+        description: plan shows the change. apply makes it, on the default branch only.
         type: choice
         options: [plan, apply]
         default: plan
+      unlock_server:
+        description: Server to unlock, for example prod-1, after delete_protection = false in servers. Run this before a replacement or a delete.
+        type: string
+        default: ""
+      resize_server:
+        description: Server to resize in place, for example prod-1, after a new server_type in servers. Hetzner powers it off for that. Also allows backups off, which deletes the existing backups.
+        type: string
+        default: ""
       replace_server:
-        description: Server to replace, for example prod-1. It deletes the server's disk.
+        description: Unlocked server to replace, for example prod-1. It deletes the server's disk.
+        type: string
+        default: ""
+      destroy_server:
+        description: Unlocked server to delete for good, with its disk, after its removal from servers.
         type: string
         default: ""
 
@@ -34,22 +62,31 @@ permissions:
   contents: read
 
 jobs:
+  # A manual run always calls the workflow. That fails a manual apply, and any run
+  # that names a server, on another branch than the default one. A branch condition
+  # here would only skip the job, which looks like success.
   plan:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'plan')
     uses: <owner>/slipway/.github/workflows/infra.yml@<full-sha>
     with:
       mode: plan
+      unlock_server: ${{ inputs.unlock_server || '' }}
+      resize_server: ${{ inputs.resize_server || '' }}
       replace_server: ${{ inputs.replace_server || '' }}
+      destroy_server: ${{ inputs.destroy_server || '' }}
     permissions:
       contents: read
       id-token: write
 
   apply:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'apply'))
+    if: (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'workflow_dispatch' && inputs.mode == 'apply')
     uses: <owner>/slipway/.github/workflows/infra.yml@<full-sha>
     with:
       mode: apply
+      unlock_server: ${{ inputs.unlock_server || '' }}
+      resize_server: ${{ inputs.resize_server || '' }}
       replace_server: ${{ inputs.replace_server || '' }}
+      destroy_server: ${{ inputs.destroy_server || '' }}
     permissions:
       contents: read
       id-token: write

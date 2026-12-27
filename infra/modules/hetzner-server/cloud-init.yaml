@@ -19,7 +19,7 @@ users:
     lock_passwd: true
     # OpenSSH only, for when Tailscale SSH is off. CI never uses a key.
     ssh_authorized_keys:
-      - ${operator_key}
+      - ${jsonencode(operator_key)}
 
 write_files:
   # 00- sorts before 50-cloud-init.conf, and sshd keeps the first value it reads.
@@ -30,13 +30,17 @@ write_files:
       KbdInteractiveAuthentication no
       AllowUsers deploy
   # Ubuntu installs security updates already, but never reboots, so kernel fixes never load.
+  # Backups start between 03:00 and 03:30, and a dump needs time to finish.
   - path: /etc/apt/apt.conf.d/52slipway-reboot
     content: |
       Unattended-Upgrade::Automatic-Reboot "true";
-      Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+      Unattended-Upgrade::Automatic-Reboot-Time "04:30";
+  # The platform's log collector reads *-json.log files, which only the json-file
+  # driver writes. That driver has no size limit of its own, so the limits stop
+  # a chatty container from filling the disk.
   - path: /etc/docker/daemon.json
     content: |
-      {"log-driver": "local", "log-opts": {"max-size": "10m", "max-file": "3"}}
+      {"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}}
   # Copied into place in runcmd after the signing key exists, so the first apt-get update cannot fail on a missing key.
   - path: /etc/slipway/docker.sources
     content: |
@@ -55,6 +59,11 @@ runcmd:
   - curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list
   - apt-get update
   - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin tailscale
-  - sshd -t && systemctl reload ssh
+  # Ubuntu 24.04 starts sshd on the first connection. Until then /run/sshd does
+  # not exist, so sshd -t fails, and a plain reload fails too.
+  - install -m 0755 -d /run/sshd && sshd -t && systemctl try-reload-or-restart ssh
   # --ssh: Tailscale answers port 22 on the tailnet and authorizes each login by the policy's ssh rules.
   - tailscale up --ssh --auth-key=${ts_auth_key} --hostname=${hostname}
+  # unattended-upgrades covers Ubuntu's own repositories only. Docker stays out
+  # on purpose: an unattended Docker upgrade restarts every container.
+  - tailscale set --auto-update
