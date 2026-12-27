@@ -105,7 +105,14 @@ Every Slipway rule uses the immutable form. A name can move to a new owner after
 
 GitHub documents the immutable form for branch subjects only [50]. Slipway assumes the same prefix for `pull_request` and `environment` subjects. That is in the list of items not yet verified.
 
-Each identity also pins the claim `job_workflow_ref`, which names the reusable workflow of the job [50]. Infisical matches claims with glob patterns [51], and the Tailscale provider has `custom_claim_rules` [57]. So a workflow that the service repo writes itself cannot use the app's identities. Only a Slipway reusable workflow can.
+Each identity also pins the claim `job_workflow_ref`, which names the reusable workflow of the job [50]. Infisical matches claims with glob patterns [51]. So a workflow that the service repo writes itself cannot use the app's identities. Only a Slipway reusable workflow can.
+
+- Infisical, deploy identity: `deploy.yml` and `rollback.yml` only. Infisical reads a claim value as a list with commas, and one match is enough [83]. The drill workflow cannot log in as this identity.
+- Infisical, drill identity: `restore-drill.yml` only.
+- Infisical and Tailscale, infra identities: `infra.yml` only. A person makes the two Tailscale ones, and the admin console takes the claim under custom claims [14].
+- Tailscale, app identity: any Slipway workflow, because the deploy, the rollback and the drill all join the tailnet with it. The tailnet module sets it with `custom_claim_rules` [57].
+
+The slug of an Infisical project does not have to equal the app name. The workflows pass `INFISICAL_PROJECT` and `INFISICAL_DRILL_PROJECT` to the Infisical action as they are. A new project without a chosen slug gets its name plus 4 random characters [84]. A slug that you choose needs at least 5 characters when you create the project [84]. So copy the slug from the project settings, and never assume that it is the app name.
 
 ### One repo per app
 
@@ -467,3 +474,5 @@ The backup image ships the license text of age, rclone and supercronic in `/usr/
 80. Tailscale Docs, Update Tailscale. https://tailscale.com/kb/1067/update
 81. cloudflare/cloudflare provider v5.30.0, r2_bucket_lock and r2_bucket_lifecycle (create and update). https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/internal/services/r2_bucket_lock/resource.go and https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/internal/services/r2_bucket_lifecycle/resource.go
 82. basecamp/kamal-proxy v0.10.5, health check (any status from 200 to 299 passes). https://github.com/basecamp/kamal-proxy/blob/v0.10.5/internal/server/health_check.go
+83. Infisical v0.167.26, bound claims (a list with commas, glob match on each entry). https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/services/identity/identity-auth-policy-values.ts and https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/services/identity-oidc-auth/identity-oidc-auth-service.ts
+84. Infisical v0.167.26, project slugs (5 to 64 characters on create, or the name plus 4 random characters). https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/server/routes/v1/project-router.ts and https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/domains/platform/projects/ce/models/project.ts

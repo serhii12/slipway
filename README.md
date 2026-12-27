@@ -161,7 +161,7 @@ Each trust boundary has its own credentials. No service repo holds a credential 
 
 | Identity | Trusted for | Can read or do |
 |---|---|---|
-| `<app>` deploy, in Infisical | the app repo on `main`, in a Slipway workflow | Infisical project `<app>` only |
+| `<app>` deploy, in Infisical | the app repo on `main`, in `deploy.yml` or `rollback.yml` of Slipway | Infisical project `<app>` only |
 | `<app>` drill, in Infisical | the app repo on `main`, in `restore-drill.yml` | Infisical project `<app>-drill` only, which holds the app's age key |
 | `tag:ci-<app>`, in Tailscale | the app repo on `main`, in a Slipway workflow | Tailscale SSH as `deploy` on the app's own server only |
 | `<app>` R2 token | the app's backup accessory | objects in the bucket `<prefix>-<app>` only. It cannot change or remove the bucket lock. |
@@ -224,8 +224,8 @@ Slipway hardcodes no account. You set these values.
 | Limits of the drill's scratch Postgres | Inputs `scratch_memory`, default `512m`, and `scratch_cpus`, default `1`, of the drill workflow |
 | Migrations folder, rollback host | Inputs `migrations_dir` and `host` of the rollback workflow |
 | `TS_CLIENT_ID`, `TS_AUDIENCE` | GitHub variables in each service repo. The infra outputs `ts_client_ids` and `ts_audiences` give them per app. |
-| `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT` | GitHub variables in each service repo: the app's deploy identity and project |
-| `INFISICAL_DRILL_IDENTITY_ID`, `INFISICAL_DRILL_PROJECT` | GitHub variables in each service repo: the app's drill identity and project |
+| `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT` | GitHub variables in each service repo: the ID of the app's deploy identity and the slug of its project. The slug does not have to equal the app name. |
+| `INFISICAL_DRILL_IDENTITY_ID`, `INFISICAL_DRILL_PROJECT` | GitHub variables in each service repo: the ID of the app's drill identity and the slug of its project |
 | `INFISICAL_PLAN_IDENTITY_ID`, `INFISICAL_PLAN_PROJECT`, `INFISICAL_APPLY_IDENTITY_ID`, `INFISICAL_APPLY_PROJECT` | GitHub variables in the infra repo |
 | `TS_INFRA_PLAN_CLIENT_ID`, `TS_INFRA_PLAN_AUDIENCE`, `TS_INFRA_CLIENT_ID`, `TS_INFRA_AUDIENCE` | GitHub variables in the infra repo |
 | Servers, types, locations | `servers` in `terraform.tfvars` |
@@ -298,8 +298,8 @@ Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pi
 13. Create the identity `infra-plan` in the same way, with the infra plan subject. Add it to the project `slipway-infra-plan` with the role Viewer, and to no other project.
 14. In the infra repo, set the variables `INFISICAL_APPLY_IDENTITY_ID`, `INFISICAL_APPLY_PROJECT`, `INFISICAL_PLAN_IDENTITY_ID` and `INFISICAL_PLAN_PROJECT`.
 15. In the Tailscale policy file, add `"tag:slipway-infra": ["autogroup:admin"]` to `tagOwners`. The infra identity carries this tag, and it owns the server and CI tags.
-16. In Tailscale, create the federated identity `infra-apply` for the issuer `https://token.actions.githubusercontent.com`. Set the infra apply subject. Give it the scopes `policy_file`, `auth_keys` and `federated_keys`, and the tag `tag:slipway-infra`. Put its client ID and audience in the infra repo variables `TS_INFRA_CLIENT_ID` and `TS_INFRA_AUDIENCE`.
-17. Create the federated identity `infra-plan` with the infra plan subject and the scope `all:read`. Put its client ID and audience in `TS_INFRA_PLAN_CLIENT_ID` and `TS_INFRA_PLAN_AUDIENCE`.
+16. In Tailscale, create the federated identity `infra-apply` for the issuer `https://token.actions.githubusercontent.com`. Set the infra apply subject. Under **Custom claims**, add `job_workflow_ref` with the value `OWNER/slipway/.github/workflows/infra.yml@*`. Give it the scopes `policy_file`, `auth_keys` and `federated_keys`, and the tag `tag:slipway-infra`. Put its client ID and audience in the infra repo variables `TS_INFRA_CLIENT_ID` and `TS_INFRA_AUDIENCE`.
+17. Create the federated identity `infra-plan` with the infra plan subject, the same custom claim and the scope `all:read`. Put its client ID and audience in `TS_INFRA_PLAN_CLIENT_ID` and `TS_INFRA_PLAN_AUDIENCE`.
 18. Copy `infra/envs/prod/`, `templates/infra-repo/.github/` and `scripts/refresh-cloudflare-ips.sh` into the infra repo. Commit `infra/envs/prod/.terraform.lock.hcl` with them. The workflow never changes that file, and it stops when the file is missing. After you change a provider version, run `tofu init -upgrade -backend=false`, then `tofu providers lock -platform=linux_amd64`, and commit the file.
 19. In the copied `main.tf`, change each module `source = "../../modules/<name>"` to `source = "git::https://github.com/<owner>/slipway.git//infra/modules/<name>?ref=<full-sha>"`.
 20. Copy `backend.hcl.example`, `terraform.tfvars.example` and `apps.auto.tfvars.json.example` to the same names without `.example`. Fill in every `<...>` value.
@@ -333,7 +333,7 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
 5. Add the app to `apps.auto.tfvars.json` in the infra repo, with its `repo` value. Merge. The infra workflow creates the DNS record, the bucket `<prefix>-<app>` with its lock, the tag `tag:ci-<app>` and the app's Tailscale identity. The apply log ends with the outputs `ts_client_ids`, `ts_audiences` and `backup_buckets`.
 6. In the backup account, create an R2 API token with Object Read & Write for the bucket `<prefix>-<app>` only.
 7. Create an age key pair for this app only: `age-keygen -o <app>-backup.txt`. The public key goes into `AGE_RECIPIENT` in `config/deploy.yml`.
-8. In Infisical, create the project `<app>` with the environment `prod`. At `/`, add `CLOUDFLARE_ORIGIN_CERT`, `CLOUDFLARE_ORIGIN_KEY`, `RCLONE_CONFIG_R2_ACCESS_KEY_ID`, `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` (the token of step 6), `HC_PING_URL` and `HC_DRILL_URL`. Add the three database URLs, each with its own `openssl rand -hex 32` password. `<db>` is the app name with dashes changed to underscores.
+8. In Infisical, create the project `<app>` with the environment `prod`. At `/`, add `CLOUDFLARE_ORIGIN_CERT`, `CLOUDFLARE_ORIGIN_KEY`, `RCLONE_CONFIG_R2_ACCESS_KEY_ID`, `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` (the token of step 6), `HC_PING_URL` and `HC_DRILL_URL`. Add the three database URLs, each with its own `openssl rand -hex 32` password. `<db>` is the app name with dashes changed to underscores. The slug of the project is not its name. Infisical adds 4 random characters to the name, unless you choose the slug yourself. Copy the slug from the project's **Settings** > **General** for step 13. If you create the project through the API, a slug of your own needs at least 5 characters. So `api` is too short there, and `api-prod` works. The app name stays `api` everywhere else.
 
    | Secret | Value |
    |---|---|
@@ -344,10 +344,10 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
    If the app uses node-postgres (`pg`), end `DATABASE_URL` and `MIGRATE_DATABASE_URL` with `?uselibpqcompat=true&sslmode=require`. Without the first parameter, node-postgres checks the certificate and fails with `self-signed certificate`. CI does not show this fault, because the smoke test uses `sslmode=disable`. Leave `BACKUP_DATABASE_URL` as it is. `pg_dump` refuses that parameter.
 
 9. Create the project `<app>-drill` with the environment `prod`. At `/`, add `AGE_IDENTITY`, the secret key line of step 7. Delete `<app>-backup.txt`.
-10. Create the machine identity `<app>-deploy` with OIDC auth, as in platform step 12. Set the subject to `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main` and the claim `job_workflow_ref` to `OWNER/slipway/.github/workflows/*@*`. Add it to the project `<app>` with the role Viewer, and to no other project.
+10. Create the machine identity `<app>-deploy` with OIDC auth, as in platform step 12. Set the subject to `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main` and the claim `job_workflow_ref` to `OWNER/slipway/.github/workflows/deploy.yml@*, OWNER/slipway/.github/workflows/rollback.yml@*`. The comma separates two allowed values. Only these two workflows use this identity. Add it to the project `<app>` with the role Viewer, and to no other project.
 11. Create the identity `<app>-drill` with the same subject and the claim `job_workflow_ref` set to `OWNER/slipway/.github/workflows/restore-drill.yml@*`. Add it to the project `<app>-drill` with the role Viewer, and to no other project.
 12. In Healthchecks.io, create two checks: a daily backup check and a monthly drill check. Put their ping URLs in step 8.
-13. In the service repo, set the GitHub variables `TS_CLIENT_ID` and `TS_AUDIENCE` (from step 5), `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT`. Add no Actions secrets.
+13. In the service repo, set the GitHub variables `TS_CLIENT_ID` and `TS_AUDIENCE` (from step 5), `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT`. The two `PROJECT` variables take the slugs of steps 8 and 9. With a self-hosted Infisical, also set a seventh, `INFISICAL_API_URL`, to `https://<server>.<tailnet>.ts.net`. Without it, the workflows ask Infisical Cloud. Add no Actions secrets.
 14. From a Slipway checkout, run `scripts/pin-slipway.sh <tag or SHA> <service repo>`. Read the diff. A SHA must be a commit on the default branch of the Slipway repo. `--allow-unmerged` skips that check. Use it only for a commit that you reviewed.
 15. Run it again with `--write`.
 16. From a Slipway checkout, on a machine on the tailnet, make the app's database and roles on the server's shared Postgres. The script reads the three URLs and sends the SQL on stdin. It sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app` only. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. A second run changes only the passwords, the two timeouts and the connection limit. Pass the same flags on every run, because each run sets all three.
@@ -454,7 +454,8 @@ Limits: the drill never touches `platform-db`, and it proves the newest dump onl
 - The server pulling from GHCR with the job's `GITHUB_TOKEN`.
 - Kamal over Tailscale SSH. Kamal 2.13.0 logged in with the `none` method to a local OpenSSH server, which is the method that Tailscale SSH uses. A real tailnet was not tested.
 - The immutable OIDC subjects for `pull_request` and `environment` jobs. GitHub documents only the branch form. Slipway assumes the same prefix.
-- The Infisical and Tailscale claim rules on `job_workflow_ref`.
+- The Infisical and Tailscale claim rules on `job_workflow_ref`. That includes the list of two workflows on `<app>-deploy` and the custom claim on the two Tailscale infra identities. We read the list rule in the Infisical source and ran its matcher on sample values.
+- An Infisical project whose slug differs from the app name.
 - The tailnet policy `tests` and `sshTests` blocks at plan time. The module tests check the policy with a mock provider only.
 - The infra plan with read-only tokens and `-lock=false` on the R2 state bucket.
 - Multi-line PEM values through `.kamal/secrets`.
