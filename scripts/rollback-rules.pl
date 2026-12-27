@@ -29,8 +29,9 @@ my (%new, @hits, @sql, @strings, $path_changes);
 my $IDENT = qr/(?:"[^"]+"|`[^`]+`|[\w\$\x80-\xff]+)/;
 my $TABLE = qr/$IDENT(?:\s*\.\s*$IDENT)*/;
 # Every rule that Postgres accepts inline on a new column.
-my $INLINE = qr/\b(?:not\s+null|check|references|unique|primary\s+key|exclude|generated)\b/i;
+my $INLINE = qr/\b(?:not\s+null|check|references|unique|primary\s+key|exclude|generated\s+(?:always|by\s+default)\s+as)\b/i;
 my $TABLE_RULE = qr/\badd\s+(?:constraint|check|foreign\s+key|unique|primary\s+key|exclude)\b/i;
+my $AS_QUERY = qr/as\s+\(*\s*(?:select|with\s+(?:recursive\s+)?$IDENT\s+as)\b/i;
 my $SET_NOT_NULL = qr/\bset\s+not\s+null\b/i;
 
 # A quoted name travels as "<hex>", so nothing in it can look like SQL.
@@ -120,25 +121,37 @@ sub statements {
 
 # Literals are plain data in these statements. Anywhere else, such as in DO, in
 # a function or after EXECUTE, a literal can be SQL that runs.
+# A query only returns its literals, unless it gives one to a function, or psql
+# takes the result with \gexec or \gset. A program and a body can run the result.
 sub is_data {
-  my ($text, $in_body) = @_;
-  $text =~ s/^.*\b(?:begin|then|else|loop)\b//is if $in_body;
-  return $text !~ /(?:\b|_)exec(?:ute)?\b/i
-    && $text =~ /^\s*(?:insert|update|delete|merge|values|comment|copy|alter\s+table|create\s+(?!(?:or\s+replace\s+)?(?:function|procedure)\b))\b/i;
+  my ($statement, $in_body) = @_;
+  $statement =~ s/^.*\b(?:begin|then|else|loop)\b//is if $in_body;
+  return 0 if $statement =~ /(?:\b|_)exec(?:ute)?\b/i;
+  if ($is_sql && !$in_body && $statement =~ /^\s*(?:select|with)\b/i) {
+    return 0 if $text =~ /\\g(?:exec|set)\b/;
+    while ($statement =~ /($IDENT)\s*(?=(\((?:[^()]++|(?2))*+\)))/g) {
+      my ($name, $args) = ($1, $2);
+      return 0 if $args =~ /''/ && $name !~ /^(?:values|in|as|materialized|select|from|where|and|or|not)$/i;
+    }
+    return 1;
+  }
+  return $statement =~ /^\s*(?:insert|update|delete|merge|values|comment|copy|alter\s+table|create\s+(?!(?:or\s+replace\s+)?(?:function|procedure)\b))\b/i;
 }
 
 # search_sql SQL: adds its statements, and the SQL in its literals, to @sql. Only
 # a statement that surely runs makes a table new. The body of a function may
 # never run, and a branch of a DO block may not either. IF NOT EXISTS proves
-# nothing about the table. The bracket keeps out prose, such as a docstring that
-# says "create table users".
+# nothing about the table. The bracket or the query keeps out prose, such as a
+# docstring that says "create table users".
 sub search_sql {
   my ($s, $in_body) = @_;
   for (statements($s)) {
     my ($text, $literals) = @$_;
     push @sql, $text;
-    $new{table($1)} = 1
-      if !$in_body && $text =~ /^\s*create\s+(?:unlogged\s+)?table\s+(?!if\s+not\b)($TABLE)\s*\(/i;
+    if (!$in_body && $text =~ /^\s*create\s+(?:unlogged\s+)?table\s+(?!if\s+not\b)($TABLE)\s*(?:\(|$AS_QUERY|partition\s+of\s+($TABLE)\s)/i) {
+      # Old code that writes to an existing parent reaches its new partition.
+      $new{table($1)} = 1 if !defined $2 || $new{table($2)};
+    }
     next if is_data($text, $in_body);
     search_sql($_, 1) for @$literals;
   }
