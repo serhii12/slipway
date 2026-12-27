@@ -313,3 +313,4 @@ Postgres and Redis upgrades follow the same steps. A Postgres major upgrade also
 12. Infisical, secrets-action v1.0.18, input `domain`. https://github.com/Infisical/secrets-action/blob/v1.0.18/action.yaml
 13. Infisical repository, knexfile (`tableName: "infisical_migrations"`). https://github.com/Infisical/infisical/blob/main/backend/src/db/knexfile.ts
 14. Infisical, releases. https://github.com/Infisical/infisical/releases
+15. Infisical v0.167.26, project slugs (the name plus 4 random characters, unless you choose one). https://github.com/Infisical/infisical/blob/v0.167.26/backend/src/domains/platform/projects/ce/models/project.ts

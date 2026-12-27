@@ -442,7 +442,7 @@ flowchart TD
 
 Built and tested with local stand-ins. Not yet run on real accounts.
 
-Limits: the drill never touches `platform-db`, and it proves the newest dump only. It pings before the cleanup, so a green check and a red job can both be true. Then the backup is good, but a copy of production can still be on the server. See [docs/design.md](docs/design.md#a-green-check-and-a-red-job-can-both-be-true). A restore loses every write after the dump, and visitors get a 503 from step 10 to step 13. Step 16 needs the OK of the owner too. This is the path for one damaged or missing database. A lost server has [its own path](docs/restore.md#if-the-whole-server-is-gone).
+Limits: the drill never touches `platform-db`, and it proves the newest dump only. It pings before the cleanup, so a green check and a red job can both be true. Then a copy of production can still be on the server. The backup is proven only if the last ping and the line `Drill passed` in the log are from this run, because a check stays green after an older ping. See [docs/design.md](docs/design.md#a-green-check-and-a-red-job-can-both-be-true). A restore loses every write after the dump, and visitors get a 503 from step 10 to step 13. Step 16 needs the OK of the owner too. This is the path for one damaged or missing database. A lost server has [its own path](docs/restore.md#if-the-whole-server-is-gone).
 
 </details>
 

@@ -395,9 +395,9 @@ A key holder can still upload a well-formed dump with a current name. The drill 
 
 It proves these facts about the newest dump:
 
-- R2 stored it in the last 26 hours, and the age key in Infisical decrypts it.
+- R2 stored it within the age limit of the drill, and the age key in Infisical decrypts it. The limit is 26 hours unless the caller sets `max_dump_age_hours`.
 - `pg_restore` puts it into an empty Postgres without an error.
-- The newest migration and the row count of each table match the receipt.
+- The highest value of the migrations column and the row count of each table match the receipt. For some tools the highest value is not the newest migration. `templates/service/config/deploy.yml` says for which.
 
 It does not prove these:
 
@@ -405,13 +405,15 @@ It does not prove these:
 - That the values in the rows are right. The receipt holds counts, not contents.
 - That an older dump restores, or that the app runs on the restored database.
 
-The real restore goes into a new database first, so such an error stops it before the live database changes. To test that path, do steps 1 to 8 of [restore.md](restore.md#procedure), then drop the `_restore` database.
+The real restore goes into a new database first, so such an error stops it before the live database changes. To test that path, do steps 1 to 8 of [restore.md](restore.md#procedure). Step 5 must create the `_restore` database in that test. If Postgres says that it exists already, stop. It can be the live database of another app, because `shop-restore` is a valid app name and its database is `shop_restore`. At the end, ask the owner, then drop only the database that step 5 of this test created.
 
 ### A green check and a red job can both be true
 
 The drill pings Healthchecks.io as soon as the receipt matches. The workflow removes the scratch Postgres after that. If the cleanup fails, the check is green and the job is red.
 
-- Trust the green check for the backup: the newest dump restored and matched.
+A check stays green from its last ping until the next one is late. So green alone says nothing about this run. A drill that fails before its ping leaves the check green from the run before.
+
+- For the backup, trust this run only: the time of the last ping in Healthchecks.io is the time of this job, and the job log has the line `Drill passed for <app>/<key>`. Then the newest dump restored and matched.
 - Trust the red job for the server: a copy of production can still be there. Read the log and remove what it names. The next drill of the app tries again.
 
 A drill counts as done only when the job is green too. Healthchecks.io does not alert on a failed cleanup, so watch the failed runs in GitHub.
