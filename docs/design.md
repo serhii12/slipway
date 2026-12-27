@@ -214,7 +214,7 @@ Automatic Let's Encrypt in Kamal works for one server only [17]. Slipway serves 
 
 Kamal's exit code proves that the server took the container. Visitors reach the app through Cloudflare, DNS and TLS, which Kamal never checks. The last step polls the public `/version.json` until it reports the new SHA, for up to five minutes. Both `/version.json` and `/up` must answer 200, because `curl -f` also accepts a redirect.
 
-Before the build, the deploy checks that its commit is on the default branch. A tag or a fork branch with the same name cannot slip in through `workflow_run`. Then it reads the live SHA from the same URL. If production runs a newer commit, the deploy skips. If the live SHA cannot be read, the deploy stops. A guess there could put an older commit over a newer one. Only the first deploy of an app, or its first deploy onto a replaced server, goes on without a live SHA. It needs `first_deploy: true`.
+Before the build, the deploy checks that its commit is on the default branch. A tag or a fork branch with the same name cannot slip in through `workflow_run`. Then it reads the live SHA from the same URL. If production runs a newer commit, the deploy skips. If the live SHA cannot be read, the deploy stops. A guess there could put an older commit over a newer one. Only the first deploy of an app, its first deploy onto a replaced server, or the deploy at the end of a restore goes on without a live SHA. It needs `first_deploy: true`.
 
 ## Many apps share one server
 
@@ -321,10 +321,16 @@ A rollback restores code only. `kamal rollback` starts an older image that is st
 
 1. It refuses when the migrations folder is empty or missing. A wrong path gives an empty diff, and an empty diff looks safe.
 2. It reads every commit between the target and HEAD, not only the two ends. A contract that ran and was then squashed away still counts. Renames count as a delete and an add.
-3. It looks for destructive statements in every added, changed or removed migration, with or without a marker. It matches `DROP`, `RENAME`, `TRUNCATE`, a column type change, and the same helpers of Rails and Alembic. It also matches a new rule that can reject what the old code writes, such as `SET NOT NULL`, a constraint, a unique index, or a `CHECK`, `REFERENCES` or `UNIQUE` on a new column. `scripts/rollback-rules.pl` finds those, on tables that already exist only. The old code does not know a table that the same migration creates. The script reads strings, quoted names and comments as Postgres does before it splits the statements, so none of them can hide a rule. A down section with a `DROP` still refuses. This is a text search, not a proof. Case is ignored, and a statement may span lines. The guard allows a foreign key from a new table to an existing one, because most new tables have one. The old code then cannot delete a parent row that got child rows while the new version ran. Roll forward, or drop the constraint by hand.
+3. It looks for destructive statements in every added, changed or removed migration, with or without a marker. It matches `DROP`, `RENAME`, `TRUNCATE`, a column type change, and the same helpers of Rails and Alembic. It also matches a new rule that can reject what the old code writes, such as `SET NOT NULL`, a constraint, a unique index, or a `CHECK`, `REFERENCES` or `UNIQUE` on a new column. `scripts/rollback-rules.pl` finds those, on tables that already exist only. The old code does not know a table that the same migration creates. If the file changes the search path, no table counts as new. A down section with a `DROP` still refuses. Case is ignored, and a statement may span lines.
 4. It reads the live schema version from the database through the backup container, as the read-only role `<db>_backup` on the shared Postgres. The live commit cannot prove the schema: a failed deploy can migrate the database and still leave the old container live.
 5. A risky migration whose number is above the live version never ran, so it does not block. One at or below the live version blocks, and nothing overrides that.
 6. When the guard cannot tell, it refuses and says why. An operator who checked by hand can set `confirm_unapplied_migrations`.
+
+The guard is a best-effort reader of common migration forms, not a SQL parser. It can miss a rule and it can refuse a harmless file. The owner decides. These are its known limits.
+
+- It does not read SQL that a `DO` block or a function builds from parts, for example `format` with the table and the rule as arguments.
+- It does not see a column of a domain type that carries a rule, for example `CREATE DOMAIN nonempty AS text NOT NULL`, then `ADD c nonempty`.
+- It allows a foreign key from a new table, because most new tables have one. Such a key can block a delete of the parent row or a change of the referenced key, depending on its actions. `ON DELETE CASCADE` deletes the child rows instead. Then roll forward, or drop the constraint by hand.
 
 The number of a migration is the leading number of its file or folder name. golang-migrate, goose, Rails, dbmate, sqlx and Prisma use such names. A tool with random IDs, such as Alembic, always needs the confirmation.
 

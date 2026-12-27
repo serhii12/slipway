@@ -83,7 +83,7 @@ Slipway hardcodes no account. You set these values.
 | Infisical URL | Input `infisical_url`, then the GitHub variable `INFISICAL_API_URL`, then `https://app.infisical.com`. Set the variable in each repo for a self-hosted Infisical. |
 | Provenance and SBOM | Input `attest`, default `true`. A private repo on GitHub Free, Pro or Team sets `false`. Then every run builds the image again. |
 | Commit to deploy | Input `sha` of the deploy workflow: a full 40-character SHA on the default branch. Empty means the commit that CI tested, or the commit of the run. |
-| First deploy | Input `first_deploy`, default `false`. Set it only in a manual run, for the first deploy of an app, or its first deploy onto a replaced server. |
+| First deploy | Input `first_deploy`, default `false`. Set it only in a manual run, for the first deploy of an app, its first deploy onto a replaced server, or the deploy at the end of a restore. |
 | Limits of the drill's scratch Postgres | Inputs `scratch_memory`, default `512m`, and `scratch_cpus`, default `1`, of the drill workflow |
 | Migrations folder, rollback host | Inputs `migrations_dir` and `host` of the rollback workflow |
 | `TS_CLIENT_ID`, `TS_AUDIENCE` | GitHub variables in each service repo. The infra outputs `ts_client_ids` and `ts_audiences` give them per app. |
@@ -236,7 +236,7 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
 
 ## Day-two operations
 
-- Roll back: run the `rollback` workflow in the service repo on `main`, with the last good SHA and the app name as confirmation. It refuses to cross a migration that can break the old code. It allows a foreign key from a new table, which can block deletes of a parent row. See [docs/design.md](docs/design.md#schema-changes-ship-in-two-releases).
+- Roll back: run the `rollback` workflow in the service repo on `main`, with the last good SHA and the app name as confirmation. It refuses to cross a migration that can break the old code. The guard is a best-effort reader of common migration forms, not a SQL parser. It can miss a rule and it can refuse a harmless file. The owner decides. It does not read SQL that a `DO` block or a function builds from parts, and it does not see a rule that a domain type carries. A foreign key from a new table can block a delete of the parent row or a change of the referenced key, depending on its actions. `ON DELETE CASCADE` deletes the child rows instead. See [docs/design.md](docs/design.md#schema-changes-ship-in-two-releases).
 - Restore a database: [docs/restore.md](docs/restore.md).
 - Replace, resize or remove a server: [docs/host-replacement.md](docs/host-replacement.md). Each needs a manual infra run that names the server. A replacement or a delete needs an unlock run first. Change one server at a time.
 - Cut off an app's CI, or retire an app: [docs/retire-an-app.md](docs/retire-an-app.md). The backups stay.
@@ -286,6 +286,7 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
 - Removing a server while its device is still on the tailnet with its tag.
 - Forgetting a real R2 bucket, its lock and its lifecycle rule, and importing the bucket again.
 - `ci_enabled: false` on a real tailnet, and if a session that is already open ends with it.
+- Steps 9 and 13 of [docs/restore.md](docs/restore.md) on GitHub: Actions off and on again, and the list of runs while Actions is off.
 - Every step in [docs/retire-an-app.md](docs/retire-an-app.md).
 - `tofu init -lockfile=readonly` with all four providers on a GitHub runner. It passed on macOS.
 - The blanked job env in the infra workflow, and the drift ping.
