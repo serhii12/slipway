@@ -39,9 +39,9 @@ jobs:
       # can verify an existing image, so every run builds the commit again.
       attest: true
       sha: ${{ inputs.sha || '' }}
-      # The last value applies after ci. For the first deploy, when
-      # /version.json cannot answer yet, start a manual run with first_deploy.
-      # Or set the last value to true and set it back in the next pull request.
+      # Never edit this line. For the first deploy, when /version.json cannot
+      # answer yet, start a manual run with first_deploy. A fixed value here
+      # would cut that input off, and a host replacement needs it.
       first_deploy: ${{ inputs.first_deploy || false }}
     # A called workflow gets no more than these. attestations and id-token
     # let it sign the image provenance and SBOM.

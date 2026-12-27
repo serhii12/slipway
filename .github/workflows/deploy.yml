@@ -12,8 +12,9 @@ on:
     inputs:
       app:
         description: >-
-          Kamal service name. It must equal service in config/deploy.yml. It is
-          also the image name and the tag:ci-<app> tailnet tag.
+          Kamal service name. It must equal service in config/deploy.yml, and
+          image there must be <owner>/<app> in lowercase. It is also the
+          tag:ci-<app> tailnet tag.
         type: string
         required: true
       app_dir:
@@ -108,6 +109,7 @@ jobs:
       APP_DIR: ${{ inputs.app_dir }}
       APP_URL: ${{ inputs.app_url }}
       APP_PORT: ${{ inputs.app_port }}
+      REGISTRY: ghcr.io
       # A deploy that waits for CI runs on workflow_run, where github.sha is the
       # branch tip, not the commit that CI tested.
       DEPLOY_SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
@@ -139,29 +141,71 @@ jobs:
           ref: ${{ env.DEPLOY_SHA }}
           persist-credentials: false
 
-      # Kamal refuses an image whose service label is not the service of
-      # config/deploy.yml, and it checks that only on the server. The value is
-      # read as text, because rendering the ERB would run app code in a job that
-      # can sign images.
-      - name: Check that app is the Kamal service name
+      # A fast fail before the build. The file is read without its ERB, because
+      # rendering that would run app code in a job that can sign images. So this
+      # cannot see what ERB adds. The deploy step asks Kamal itself, and that
+      # check decides.
+      - name: Check the service and the image in config/deploy.yml
         run: |
           config="$APP_DIR/config/deploy.yml"
           if ! [ -f "$config" ]; then
             echo "::error::$config does not exist. Set app_dir to the folder that holds config/deploy.yml."
             exit 1
           fi
-          line="$(grep -E '^service[[:space:]]*:' "$config" || true)"
-          plain='^service[[:space:]]*:[[:space:]]+(["'\'']?)([A-Za-z0-9_-]+)(["'\'']?)[[:space:]]*([[:space:]]#.*)?$'
-          if ! [[ "$line" =~ $plain && "${BASH_REMATCH[1]}" = "${BASH_REMATCH[3]}" ]]; then
-            echo "::error::$config needs exactly one top-level service line with a plain name, for example service: $APP. ERB does not work there."
-            exit 1
-          fi
-          service="${BASH_REMATCH[2]}"
-          if [ "$service" != "$APP" ]; then
-            echo "::error::The app input is $APP, but service in $config is $service. They must be equal."
-            exit 1
-          fi
-          echo "SERVICE=$service" >>"$GITHUB_ENV"
+          ruby -ryaml -rdate - "$config" "$APP" "${GITHUB_REPOSITORY_OWNER,,}/$APP" "$REGISTRY" <<'RUBY'
+          file, app, image, registry = ARGV
+          stop = ->(why) { puts "::error::#{file} #{why}"; exit 1 }
+          # A tag alone on its line can be a loop or a condition, so the line goes.
+          # Any other tag leaves a mark, so that it cannot pass as plain text.
+          mark = "\uE000"
+          tag = /<%(?:(?!%>).)*%>/m
+          source = File.read(file, encoding: "UTF-8")
+          text = source.gsub(/^[ \t]*(?:#{tag}[ \t]*)+\r?$/, "").gsub(tag, mark)
+          begin
+            docs = YAML.parse_stream(text).children
+            stop.("must hold exactly one YAML document.") unless docs.size == 1
+            root = docs[0].root
+            stop.("must be a YAML mapping.") unless root.is_a?(Psych::Nodes::Mapping)
+            # Kamal turns the top-level keys into symbols, so :service is service.
+            name = ->(key) { key.value.sub(/\A:/, "").delete(%q("')) if key.is_a?(Psych::Nodes::Scalar) && !key.tag }
+            plain = lambda do |map, where, wanted|
+              pairs = map.children.each_slice(2).map { |key, value| [name.(key), key, value] }
+              if pairs.any? { |key, *| key.nil? || key == "<<" }
+                stop.("has a merge, an alias or a tag as a key #{where}. It could replace #{wanted.join(" or ")}. Write the keys out.")
+              end
+              wanted.to_h do |want|
+                found = pairs.select { |key, *| key == want }
+                stop.("needs exactly one #{want} key #{where}. It has #{found.size}.") unless found.size == 1
+                _, key, value = found[0]
+                last = value.is_a?(Psych::Nodes::Mapping) ? key.start_line : value.start_line
+                if text.lines[key.start_line..last].join.include?(mark)
+                  stop.("has ERB on the #{want} line #{where}. Write it as plain text.")
+                end
+                [want, value]
+              end
+            end
+            server = plain.(root, "at the top level", %w[service image registry])["registry"]
+            stop.("needs registry as a plain mapping.") unless server.is_a?(Psych::Nodes::Mapping)
+            plain.(server, "under registry", %w[server])
+            # The branches of an ERB condition can repeat a key, and Kamal sees one.
+            unless source.include?("<%")
+              docs[0].each do |node|
+                next unless node.is_a?(Psych::Nodes::Mapping)
+                keys = node.children.each_slice(2).map { |key, _| name.(key) }.compact - ["<<"]
+                twice = keys.find { |key| keys.count(key) > 1 }
+                stop.("has the key #{twice.inspect} twice in one mapping.") if twice
+              end
+            end
+            conf = YAML.safe_load(text, permitted_classes: [Symbol, Date, Time], aliases: true)
+          rescue Psych::Exception, ArgumentError => e
+            stop.("is not YAML that Slipway can read: #{e.message.inspect}")
+          end
+          top = ->(key) { conf.fetch(key) { conf[key.to_sym] } }
+          stop.("has service #{top.("service").inspect}, but the app input is #{app.inspect}. They must be equal.") unless top.("service") == app
+          stop.("has image #{top.("image").inspect}, but this workflow builds #{image.inspect}. They must be equal.") unless top.("image") == image
+          server = top.("registry")["server"]
+          stop.("has registry server #{server.inspect}, but this workflow pushes to #{registry.inspect}. They must be equal.") unless server == registry
+          RUBY
 
       # actionlint does not know these job context fields yet, so they come
       # through toJSON(job). They name the Slipway commit that runs this job.
@@ -201,15 +245,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FIRST_DEPLOY: ${{ inputs.first_deploy }}
         run: |
-          if ! body="$(curl -fsS -m 10 --retry 3 "$APP_URL/version.json")"; then
+          # Only a 200 counts, because curl -f accepts a redirect. The body goes
+          # to a file, which curl empties before a retry.
+          file="$(mktemp)"
+          if ! status="$(curl -sS -m 10 --retry 3 -o "$file" -w '%{http_code}' "$APP_URL/version.json")" || [ "$status" != 200 ]; then
             if [ "$FIRST_DEPLOY" = true ]; then
-              echo "::notice::first_deploy is true and $APP_URL/version.json does not answer. Deploying."
+              echo "::notice::first_deploy is true and $APP_URL/version.json does not answer with a 200. Deploying."
               exit 0
             fi
-            echo "::error::Cannot read $APP_URL/version.json, so this run cannot prove that $DEPLOY_SHA is not older than the live commit. Fix the app or app_url. For the first deploy of an app or onto a replaced server only, set first_deploy: true."
+            echo "::error::Cannot read $APP_URL/version.json (HTTP ${status:-000}), so this run cannot prove that $DEPLOY_SHA is not older than the live commit. Fix the app or app_url. For the first deploy of an app or onto a replaced server only, set first_deploy: true."
             exit 1
           fi
-          live="$(jq -r '.sha // empty' <<<"$body" 2>/dev/null || true)"
+          live="$(jq -r '.sha // empty' "$file" 2>/dev/null || true)"
           if ! [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::$APP_URL/version.json has no 40-character sha, so this run cannot compare it with $DEPLOY_SHA."
             exit 1
@@ -239,9 +286,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
         run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${APP}:${DEPLOY_SHA}"
+          IMAGE="$REGISTRY/${GITHUB_REPOSITORY_OWNER,,}/${APP}:${DEPLOY_SHA}"
           { echo "IMAGE=$IMAGE"; echo "IMAGE_NAME=${IMAGE%:*}"; } >>"$GITHUB_ENV"
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          echo "$GH_TOKEN" | docker login "$REGISTRY" -u "$ACTOR" --password-stdin
 
       # A rebuild would put a new digest under a tag that may be live. The
       # Docker CLI exits 1 for a missing tag and for a broken registry alike, so
@@ -271,6 +318,7 @@ jobs:
             echo "::error::$registry gave no token for $repository, so this run cannot tell if $IMAGE exists. Re-run the job. If it fails again, check that this repo has write access in the package settings."
             exit 1
           fi
+          echo "::add-mask::$token"
           # A registry can answer 404 for a manifest type that Accept leaves out.
           if ! answer="$(curl -sS -I -m 20 --retry 3 -o /dev/null \
             -w '%{http_code} %header{docker-content-digest}' \
@@ -322,16 +370,33 @@ jobs:
             exit 1
           fi
 
+      # The attestation proves that this workflow built the digest for this repo,
+      # not from which commit. The build step sets the revision label from the
+      # commit it checked out, and it stops if the image says otherwise. So the
+      # label of a verified digest names its commit. The source digest of the
+      # attestation does not: it is the commit of the event, and a run with sha
+      # or on workflow_run builds another one.
       - name: Reuse the verified image if Kamal will accept it
         id: reuse
         if: steps.image.outputs.found == 'true'
         run: |
+          # By digest, so a tag that moves now changes nothing here.
           docker pull "${IMAGE_NAME}@${IMAGE_DIGEST}"
-          label="$(docker image inspect --format '{{json .Config.Labels}}' "${IMAGE_NAME}@${IMAGE_DIGEST}" | jq -r '.service // empty')"
+          labels="$(docker image inspect --format '{{json .Config.Labels}}' "${IMAGE_NAME}@${IMAGE_DIGEST}")"
+          revision="$(jq -r '."org.opencontainers.image.revision" // "" | select(. != "") | tojson' <<<"$labels")"
+          service="$(jq -r '.service // "" | select(. != "") | tojson' <<<"$labels")"
+          if [ "$revision" != "\"$DEPLOY_SHA\"" ]; then
+            echo "::error::$IMAGE names an image of commit ${revision:-none}, not of $DEPLOY_SHA. Someone moved the tag. Find out who, delete that tag in the registry and run again."
+            exit 1
+          fi
           # Slipway built images without this label before, and Kamal refuses them.
-          if [ "$label" != "$SERVICE" ]; then
-            echo "::notice::$IMAGE verifies, but its service label is '$label', not '$SERVICE'. Building it again."
+          if [ -z "$service" ]; then
+            echo "::notice::$IMAGE verifies, but it has no service label. Building it again."
             exit 0
+          fi
+          if [ "$service" != "\"$APP\"" ]; then
+            echo "::error::$IMAGE is an image of the service $service, not of $APP. Someone moved the tag. Find out who, delete that tag in the registry and run again."
+            exit 1
           fi
           docker tag "${IMAGE_NAME}@${IMAGE_DIGEST}" "$IMAGE"
           echo "reuse=true" >>"$GITHUB_OUTPUT"
@@ -342,10 +407,19 @@ jobs:
         run: |
           # kamal build sets the service label. This build replaces it.
           docker build --build-arg GIT_SHA="$DEPLOY_SHA" \
-            --label service="$SERVICE" \
+            --label service="$APP" \
             --label org.opencontainers.image.revision="$DEPLOY_SHA" \
             --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            -t "$IMAGE" "$APP_DIR"
+            -t "$IMAGE" "./$APP_DIR"
+          # --label wins over a LABEL in the Dockerfile. A Dockerfile can also name
+          # its own BuildKit frontend, which can do anything. A later run trusts
+          # these labels, so nothing else may be signed.
+          if ! docker image inspect --format '{{json .Config.Labels}}' "$IMAGE" \
+            | jq -e --arg sha "$DEPLOY_SHA" --arg app "$APP" \
+              '."org.opencontainers.image.revision" == $sha and .service == $app' >/dev/null; then
+            echo "::error::The built image does not carry the revision and service labels of this build. Check the syntax line of the Dockerfile."
+            exit 1
+          fi
 
       # Only DATABASE_URL and PORT: the image must turn ready on an empty
       # database with nothing else set. The pre-deploy hook does not run here.
@@ -358,12 +432,21 @@ jobs:
           docker run -d --name smoke --network host \
             -e DATABASE_URL="postgres://postgres:smoke@localhost:5432/postgres?sslmode=disable" \
             -e PORT="$APP_PORT" "$IMAGE"
+          # curl -f accepts a redirect, so compare the status itself. curl prints it
+          # even when the transfer fails after the headers, so its exit code
+          # counts too.
+          version() {
+            local out
+            out="$(curl -sS -m 5 -w '\n%{http_code}' "localhost:$APP_PORT/version.json")" || return 1
+            [ "${out##*$'\n'}" = 200 ] && jq -r .sha <<<"${out%$'\n'*}"
+          }
           for _ in $(seq 1 30); do
-            # curl -f accepts a redirect, so compare the status itself. curl
-            # prints it even when the transfer fails after the headers, so its
-            # exit code counts too.
             if up="$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "localhost:$APP_PORT/up")" && [ "$up" = 200 ] \
-              && sha="$(curl -fsS -m 5 "localhost:$APP_PORT/version.json" | jq -r .sha)" && [ "$sha" = "$DEPLOY_SHA" ]; then
+              && sha="$(version)" && [ "$sha" = "$DEPLOY_SHA" ]; then
+              if ! docker rm -fv smoke >/dev/null; then
+                echo "::error::The smoke test passed, but its container cannot be removed. This job must not load secrets next to it."
+                exit 1
+              fi
               echo "Smoke test passed: /up is 200 and /version.json reports $DEPLOY_SHA"
               exit 0
             fi
@@ -500,6 +583,18 @@ jobs:
           # Valid only while this job runs. A later pull (an accessory reboot) needs a fresh token.
           KAMAL_REGISTRY_PASSWORD: ${{ github.token }}
         run: |
+          # Only Kamal knows what it will deploy, after ERB, merges and defaults.
+          # Its config can hold clear values of the app, so the log gets two
+          # fields. The pre-deploy hook asks Kamal in the same way.
+          config="$(bundle exec kamal config --version="$DEPLOY_SHA")"
+          resolved="$(ruby -ryaml -rdate -e '
+            c = YAML.safe_load(STDIN.read, permitted_classes: [Symbol, Date, Time], aliases: true)
+            puts c.values_at(:service_with_version, :absolute_image).join(" from ")
+          ' <<<"$config")"
+          if [ "$resolved" != "$APP-$DEPLOY_SHA from $IMAGE" ]; then
+            echo "::error::Kamal would deploy ${resolved//$'\n'/ }, but this run tested $APP-$DEPLOY_SHA from $IMAGE. Check service, image and registry.server in config/deploy.yml."
+            exit 1
+          fi
           # Kamal pulls by tag. Stop if the tag no longer names the digest
           # that was tested and verified.
           live="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)"
@@ -526,9 +621,14 @@ jobs:
           # the status even when the transfer fails after the headers, so its
           # exit code counts too. A deadline, not a count, keeps this at five
           # minutes when every request hangs: a round takes 25 seconds at most.
+          version() {
+            local out
+            out="$(curl -sS -m 10 -w '\n%{http_code}' "$APP_URL/version.json")" || return 1
+            [ "${out##*$'\n'}" = 200 ] && jq -r .sha <<<"${out%$'\n'*}"
+          }
           SECONDS=0
           while [ "$SECONDS" -lt 275 ]; do
-            LIVE="$(curl -fsS -m 10 "$APP_URL/version.json" | jq -r .sha)" || LIVE=""
+            LIVE="$(version)" || LIVE=""
             if [ "$LIVE" = "$DEPLOY_SHA" ] \
               && UP="$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$APP_URL/up")" && [ "$UP" = 200 ]; then
               echo "Live: $DEPLOY_SHA"

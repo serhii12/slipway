@@ -1,6 +1,8 @@
 # Kamal config for one app on a Slipway server. Replace every <...> value.
 # CI labels the image with this name, and Kamal refuses an image without it. It
-# must equal the app input in .github/workflows/deploy.yml, as plain text.
+# must equal the app input in .github/workflows/deploy.yml. CI pushes the image
+# as <owner>/<app> in lowercase and refuses another one here. Keep service, image
+# and registry.server plain text, without ERB.
 service: <app>
 image: <owner>/<app>
 
