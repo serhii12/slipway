@@ -154,6 +154,10 @@ matches "CREATE SCHEMA audit; SELECT set_config('search_path', 'audit', false); 
 matches "CREATE SCHEMA audit; SET LOCAL SCHEMA 'audit'; CREATE TABLE users(id int); CREATE UNIQUE INDEX u ON public.users (c1);"
 matches 'CREATE TABLE audit.users(id int); ALTER TABLE public.users ALTER c1 SET NOT NULL;'
 matches "$(printf 'connection.schema_search_path = "audit"\ncreate_table :users\nexecute "ALTER TABLE public.users ALTER c1 SET NOT NULL"')" db/migrations/0002_x.rb
+matches "$(printf "COPY log FROM stdin;\n\"some\n\\\\.\nALTER TABLE users ADD c int NOT NULL;\nINSERT INTO log VALUES ('some\"');")"
+matches "$(printf 'COPY public.log (v) FROM stdin WITH (FORMAT text);\nCREATE TABLE users (id int);\n\\.\nALTER TABLE users ADD c int NOT NULL;')"
+# psql runs the rest of the COPY line after the rows.
+matches "$(printf 'COPY log FROM stdin; ALTER TABLE users ADD c int NOT NULL;\nx\n\\.')"
 matches 'execute "ALTER TABLE users ALTER c1 SET NOT NULL"' db/migrations/0002_x.rb
 matches 'db.Exec("ALTER TABLE users ADD c int\nNOT NULL")' db/migrations/0002_x.go
 # A language that the guard does not know.
@@ -182,6 +186,7 @@ harmless "CREATE TABLE \"a;b\" (id int); DO \$\$ BEGIN ALTER TABLE \"a;b\" ADD C
 harmless '/* a /* b */ ALTER TABLE users ADD c int NOT NULL; */ SELECT 1;'
 harmless 'CREATE TABLE audit.users(id int); ALTER TABLE audit.users ALTER id SET NOT NULL;'
 harmless 'CREATE TABLE tags(id int); ALTER TABLE public.tags ALTER id SET NOT NULL;'
+harmless "$(printf 'COPY log FROM stdin;\nALTER TABLE users ALTER c1 SET NOT NULL;\n\\.')"
 # A known limit, allowed on purpose. Once tags holds a row of a user, the old
 # code can no longer delete that user. Roll forward, or drop the constraint by hand.
 harmless 'CREATE TABLE tags (user_id int REFERENCES users (id)); ALTER TABLE tags ADD FOREIGN KEY (user_id) REFERENCES users (id);'

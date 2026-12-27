@@ -95,7 +95,15 @@ sub statements {
     elsif ($s =~ /\G[\w\x80-\xff][\w\$\x80-\xff]*/gc) { $text .= $& }
     else {
       pos($s)++;
-      if ($c eq ';') { $end->() } else { $text .= $c }
+      if ($c ne ';') { $text .= $c; next }
+      # psql sends the lines after this one as rows, up to a line with only \.
+      # and it still runs the rest of this line. Without that end, nothing goes.
+      if ($is_sql && $text =~ /(?:^|\n)\s*copy\s+$TABLE\s*(?:\([^()]*\)\s*)?from\s+stdin\b/i) {
+        my $at = pos $s;
+        $s =~ s/\G([^\n]*\n)(?:.*?\n)??\\\.\r?(?:\n|\z)/$1/s;
+        pos($s) = $at;
+      }
+      $end->();
     }
   }
   $end->();
