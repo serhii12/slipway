@@ -7,63 +7,116 @@
 # A table that the same migration creates is new to the old code, so rules on
 # it are harmless.
 #
-# This is a text search, not a parser. Where it cannot tell which table an
-# operation changes, it reports the operation.
+# It reads strings, quoted names and comments as Postgres does, and splits the
+# statements after that. The rest is a text search, not a parser. Where it
+# cannot tell which table an operation changes, it reports the operation.
+#
+# It allows a foreign key from a new table to an existing one, because most new
+# tables have one. Such a key can still break the old code: it cannot delete a
+# parent row that got child rows while the new version ran. Then roll forward,
+# or drop the constraint by hand.
 use strict;
 use warnings;
 
 my $file = shift // die "usage: rollback-rules.pl FILE\n";
 my $text = do { local $/; <STDIN> } // '';
-my $is_code = $file =~ /\.(?:rb|py|js|mjs|cjs|ts|go|exs?|php|java|kt)$/i;
+# Every other file is a program, with its SQL in strings.
+my $is_sql = $file =~ /\.(?:sql|psql|pgsql|ddl)$/i;
 my $hash_comments = $file =~ /\.(?:rb|py|exs?|php)$/i;
 
-my (%new, @hits, @sql, @nested, @strings);
+my (%new, @hits, @sql, @strings);
 
-my $IDENT = qr/(?:"[^"]+"|`[^`]+`|\w+)/;
+my $IDENT = qr/(?:"[^"]+"|`[^`]+`|[\w\$\x80-\xff]+)/;
 my $TABLE = qr/$IDENT(?:\s*\.\s*$IDENT)*/;
 # Every rule that Postgres accepts inline on a new column.
 my $INLINE = qr/\b(?:not\s+null|check|references|unique|primary\s+key|exclude|generated)\b/i;
 my $TABLE_RULE = qr/\badd\s+(?:constraint|check|foreign\s+key|unique|primary\s+key|exclude)\b/i;
+my $SET_NOT_NULL = qr/\bset\s+not\s+null\b/i;
 
-sub hit { my $h = join ' ', @_; $h =~ s/\s+/ /g; push @hits, substr $h, 0, 160 }
+# A quoted name travels as "<hex>", so nothing in it can look like SQL.
+sub quoted { '"' . unpack('H*', shift) . '"' }
+sub unquoted { pack 'H*', shift }
+
+sub hit {
+  my $h = join ' ', @_;
+  $h =~ s/"([0-9a-f]+)"/'"' . unquoted($1) . '"'/ge;
+  $h =~ s/\s+/ /g;
+  push @hits, substr $h, 0, 160;
+}
 
 # Postgres folds a bare name to lowercase. The schema stays in the name, because
 # audit.users and users are two tables.
 sub table {
   my $name = shift;
-  $name =~ s/\s*\.\s*/./g;
-  $name = join '.', map { /^["`](.*)["`]$/ ? $1 : lc } split /\./, $name;
-  $name =~ s/^public\.//;
+  $name = join "\0", map { /^"(.*)"$/ ? unquoted($1) : /^`(.*)`$/ ? $1 : lc } split /\s*\.\s*/, $name;
+  $name =~ s/^public\0//;
   return $name;
 }
 
-# Comments and string literals go, because a table name in one must not make an
-# existing table look new. A literal that holds SQL, as in EXECUTE '...', is
-# searched on its own. The body of $$...$$ stays, because it is SQL.
-sub clean_sql {
+# The statements of some SQL as [text, literals]. In the text, a literal is '',
+# a comment is a space and a quoted name is hex, so every later search sees
+# only words that Postgres reads as SQL. A quote that never closes stays as it is.
+sub statements {
   my $s = shift;
-  my $out = '';
-  while ($s =~ /\G(?:
-      (?<comment>--[^\n]*|\/\*.*?\*\/)
-    | (?<text>\b[eE]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*')
-    | (?<dollar>\$\w*\$)
-    | (?<quoted>"[^"]*")
-    | (?<other>.)
-  )/gsx) {
-    if (defined $+{text}) {
-      my $inner = $+{text};
-      $out .= "''";
-      if ($inner =~ /\b(?:alter|create)\b/i) {
-        $inner =~ s/^[eE]?'//; $inner =~ s/'$//; $inner =~ s/''/'/g;
-        push @nested, clean_sql($inner);
-      }
-    } elsif (defined $+{quoted} || defined $+{other}) {
-      $out .= $+{quoted} // $+{other};
-    } else {
-      $out .= ' ';
+  my (@out, @literals);
+  my $text = '';
+  my $end = sub { push @out, [$text, [@literals]]; $text = ''; @literals = () };
+  my $literal = sub {
+    # Postgres joins two literals with a line break between them.
+    if (@literals && substr($text, -80) =~ /''\s*\n\s*$/) { $literals[-1] .= shift }
+    else { push @literals, shift; $text .= "''" }
+  };
+  pos($s) = 0;
+  while (pos($s) < length $s) {
+    # The first character picks the search. Each one alone could look for its
+    # closing quote through the whole file, at every word.
+    my $c = substr $s, pos($s), 1;
+    if ($c =~ /\s/ && $s =~ /\G\s+/gc) { $text .= $& =~ /[\r\n]/ ? "\n" : ' ' }
+    elsif ($c eq '-' && $s =~ /\G--[^\r\n]*/gc) { $text .= ' ' }
+    elsif ($c eq '/' && $s =~ m{\G(/\*(?:[^*/]++|\*(?!/)|/(?!\*)|(?1))*+\*/)}gc) { $text .= ' ' }
+    elsif ($c =~ /[eE]/ && $s =~ /\G[eE]'((?:[^'\\]++|\\.|'')*+)'/gcs) {
+      my $value = $1;
+      $value =~ s/\\[nrt]/ /g; $value =~ s/\\(.)/$1/gs; $value =~ s/''/'/g;
+      $literal->($value);
+    }
+    elsif ($c eq "'" && $s =~ /\G'((?:[^']++|'')*+)'/gc) { (my $value = $1) =~ s/''/'/g; $literal->($value) }
+    elsif ($c eq '$' && $s =~ /\G\$((?:[A-Za-z_\x80-\xff][\w\x80-\xff]*)?)\$(.*?)\$\1\$/gcs) { $literal->($2) }
+    elsif ($c eq '"' && $s =~ /\G"((?:[^"]++|"")++)"/gc) { (my $name = $1) =~ s/""/"/g; $text .= quoted($name) }
+    # A whole word, because $ can be a part of a name and starts no string there.
+    elsif ($s =~ /\G[\w\x80-\xff][\w\$\x80-\xff]*/gc) { $text .= $& }
+    else {
+      pos($s)++;
+      if ($c eq ';') { $end->() } else { $text .= $c }
     }
   }
-  return $out;
+  $end->();
+  return @out;
+}
+
+# Literals are plain data in these statements. Anywhere else, such as in DO, in
+# a function or after EXECUTE, a literal can be SQL that runs.
+sub is_data {
+  my ($text, $in_body) = @_;
+  $text =~ s/^.*\b(?:begin|then|else|loop)\b//is if $in_body;
+  return $text !~ /(?:\b|_)exec(?:ute)?\b/i
+    && $text =~ /^\s*(?:insert|update|delete|merge|values|comment|copy|alter\s+table|create\s+(?!(?:or\s+replace\s+)?(?:function|procedure)\b))\b/i;
+}
+
+# search_sql SQL: adds its statements, and the SQL in its literals, to @sql. Only
+# a statement that surely runs makes a table new. The body of a function may
+# never run, and a branch of a DO block may not either. IF NOT EXISTS proves
+# nothing about the table. The bracket keeps out prose, such as a docstring that
+# says "create table users".
+sub search_sql {
+  my ($s, $in_body) = @_;
+  for (statements($s)) {
+    my ($text, $literals) = @$_;
+    push @sql, $text;
+    $new{table($1)} = 1
+      if !$in_body && $text =~ /^\s*create\s+(?:unlogged\s+)?table\s+(?!if\s+not\b)($TABLE)\s*\(/i;
+    next if is_data($text, $in_body);
+    search_sql($_, 1) for @$literals;
+  }
 }
 
 # Strings become a token, so that a bracket or a word in one never counts as
@@ -87,6 +140,8 @@ sub clean_code {
       $out .= $m{other};
     } else {
       my ($value) = grep { defined } @m{qw(body t1 t2 s1 s2 s3)};
+      # "int\nNOT NULL" must not read as the word nNOT.
+      $value =~ s/\\[nrt]/ /g;
       if ($out =~ /\x01(\d+)\x01\s*(?:\\\s*|\+\s*)?$/) {
         $strings[$1] .= $value;
       } else {
@@ -130,21 +185,13 @@ sub call_table {
 }
 
 my $code = '';
-if ($is_code) {
-  $code = clean_code($text);
-  push @sql, clean_sql($_) for @strings;
-  push @sql, $code;
+if ($is_sql) {
+  search_sql($text);
 } else {
-  push @sql, clean_sql($text);
+  $code = clean_code($text);
+  search_sql($_) for @strings;
+  push @sql, split /;/, $code;
 }
-
-# IF NOT EXISTS proves nothing about the table, so it stays an existing one. A
-# literal inside SQL can be plain data, so it makes no table new. The bracket
-# keeps out prose, such as a docstring that says "create table users".
-for my $s (@sql) {
-  $new{table($1)} = 1 while $s =~ /\bcreate\s+(?:unlogged\s+)?table\s+(?!if\s+not\b)($TABLE)\s*\(/gi;
-}
-push @sql, @nested;
 
 # Take out what creates a table, with its block, and remember its name.
 while ($code =~ /\b(?:create_table|create_join_table|create\s+table\b|CreateModel)/g) {
@@ -183,25 +230,23 @@ while ($code =~ /\b((?:add|create|alter)_\w+)/g) {
 hit($1) while $code =~ /(\b(?:unique|primary_key)\s*(?::|=>|=)\s*(?!false\b|nil\b|None\b)\S+)/gi;
 hit($1) while $code =~ /(\bnull:\s*false\b|\bnullable\s*=\s*false\b)/gi;
 
-for my $s (@sql) {
-  for my $statement (split /;/, $s) {
-    if ($statement =~ /\bcreate\s+unique\s+index\b(.*)/is) {
-      my $rest = $1;
-      my $known = $rest =~ /\bon\s+(?:only\s+)?($TABLE)/i && $new{table($1)};
-      hit('CREATE UNIQUE INDEX') unless $known;
+for my $statement (@sql) {
+  if ($statement =~ /\bcreate\s+unique\s+index\b(.*)/is) {
+    my $rest = $1;
+    my $known = $rest =~ /\bon\s+(?:only\s+)?($TABLE)/i && $new{table($1)};
+    hit('CREATE UNIQUE INDEX') unless $known;
+  }
+  my ($before, @alters) = split /\balter\s+table\b/i, $statement;
+  # ALTER DOMAIN, or a piece of SQL that a program puts together.
+  hit($&) if ($before // '') =~ /$TABLE_RULE|$SET_NOT_NULL|\badd\s+column\b.*?$INLINE/is;
+  for my $rest (@alters) {
+    if ($rest =~ s/^\s+(?:if\s+exists\s+)?(?:only\s+)?($TABLE)//i) {
+      next if $new{table($1)};
     }
-    my ($before, @alters) = split /\balter\s+table\b/i, $statement;
-    hit($&) if ($before // '') =~ $TABLE_RULE;
-    for my $alter (@alters) {
-      my $rest = $alter;
-      if ($rest =~ s/^\s+(?:if\s+exists\s+)?(?:only\s+)?($TABLE)//i) {
-        next if $new{table($1)};
-      }
-      # A quoted name such as "check" is no rule.
-      $rest =~ s/"[^"]*"/x/g;
-      if ($rest =~ $TABLE_RULE) { hit($&) }
-      elsif ($rest =~ /\badd\b.*?($INLINE)/is) { hit($&) }
-    }
+    hit($&) if $rest =~ /$TABLE_RULE|\badd\b.*?$INLINE/is;
+    hit($&) if $rest =~ $SET_NOT_NULL;
+    # rollback-guard.sh looks for this too, but it cannot see past a comment.
+    hit($&) if $rest =~ /\balter\s+(?:column\s+)?$IDENT\s+(?:set\s+data\s+)?type\b/i;
   }
 }
 

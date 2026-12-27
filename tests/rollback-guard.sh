@@ -127,6 +127,33 @@ matches "$(printf 'create_table :tags do |t|\n  t.string :name, null: false\nend
 matches "$(printf 'op.create_table("tags", sa.Column("id", sa.Integer(), nullable=False))\nop.add_column("users", sa.Column("c7", sa.Integer(), nullable=False))')" db/migrations/0002_x.py
 matches 'op.create_table("tags", sa.Column("id", sa.Integer()), schema="x"); op.create_unique_constraint("u", "tags", ["id"])' db/migrations/0002_x.py
 
+# Strings, quoted names and comments can hide where a statement ends or which
+# table is new. Seen on Postgres 18.7: each of these runs, and then a write of the
+# old code to users fails, on the new rule or on the new type.
+matches "ALTER TABLE users ADD COLUMN c text DEFAULT \$\$;\$\$ CHECK(id > 0);"
+matches "ALTER TABLE users ADD COLUMN c text DEFAULT \$x\$;\$\$;\$x\$ CHECK (id > 0);"
+matches "ALTER TABLE users ADD COLUMN c text DEFAULT E'\\';' CHECK (id > 0);"
+matches "ALTER TABLE users ADD COLUMN c text DEFAULT ''';' CHECK (id > 0);"
+matches 'ALTER TABLE users ALTER COLUMN c1 SET /* note */ NOT NULL;'
+matches 'ALTER TABLE users ALTER COLUMN c1 /* note */ TYPE integer USING 0;'
+matches "COMMENT ON TABLE users IS \$\$CREATE TABLE users (id int)\$\$; ALTER TABLE users ADD c int NOT NULL;"
+matches "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS \$\$ CREATE TABLE users (id int) \$\$; ALTER TABLE users ADD c int NOT NULL;"
+matches '/* a /* CREATE TABLE x (id int); */ CREATE TABLE users (id int); */ ALTER TABLE users ADD c int NOT NULL;'
+matches 'ALTER TABLE users ADD COLUMN "a;b" int NOT NULL;'
+matches "$(printf 'ALTER TABLE users -- a;b\n  ADD c int NOT NULL;')"
+matches "$(printf "DO \$\$ BEGIN EXECUTE 'ALTER TABLE users '\n  'ADD c int NOT NULL'; END \$\$;")"
+# These three have no inline rule after ALTER TABLE, so no other search sees them.
+matches "DO \$\$ BEGIN EXECUTE format('ALTER TABLE users ADD CONSTRAINT %I %s', 'k', d); END \$\$;"
+matches "ALTER DOMAIN email ADD CHECK (VALUE <> 'x');"
+matches 'ALTER DOMAIN email SET NOT NULL;'
+# psql takes the rows of COPY as data, so a quote in one opens no string.
+matches "$(printf "COPY log FROM stdin;\nit's\n\\\\.\nALTER TABLE users ADD c int NOT NULL;\nINSERT INTO log VALUES ('x');")"
+matches 'execute "ALTER TABLE users ALTER c1 SET NOT NULL"' db/migrations/0002_x.rb
+matches 'db.Exec("ALTER TABLE users ADD c int\nNOT NULL")' db/migrations/0002_x.go
+# A language that the guard does not know.
+matches 'sqlx::query("ALTER TABLE users ALTER c1 SET NOT NULL");' db/migrations/0002_x.rs
+matches 'sqlx::query("ALTER TABLE users ADD c int NOT NULL");' db/migrations/0002_x.rs
+
 # harmless TEXT [FILE]: a new migration with TEXT alone must pass.
 harmless() {
   NAME="$1"
@@ -143,6 +170,13 @@ harmless 'op.add_column("users", sa.Column("c7", sa.Integer(), nullable=True))' 
 harmless "$(printf 'execute "ALTER TABLE users ADD COLUMN c7 text"\ncreate_table(:tags) { |t| t.references :user, null: false }')" db/migrations/0002_x.rb
 harmless "$(printf 'CREATE TABLE \"Tags\" (id bigint NOT NULL);\nCREATE UNIQUE INDEX t ON \"Tags\" (id);\nALTER TABLE \"Tags\" ADD CONSTRAINT f FOREIGN KEY (id) REFERENCES users (id);')"
 harmless "ALTER TABLE users ADD COLUMN \"check\" text DEFAULT 'not null';"
+harmless 'CREATE TABLE tags(id int); ALTER TABLE tags ALTER COLUMN id SET NOT NULL;'
+harmless "INSERT INTO log VALUES ('ALTER TABLE users ADD COLUMN c int NOT NULL');"
+harmless "CREATE TABLE \"a;b\" (id int); DO \$\$ BEGIN ALTER TABLE \"a;b\" ADD CONSTRAINT k CHECK (id > 0); EXCEPTION WHEN duplicate_object THEN null; END \$\$;"
+harmless '/* a /* b */ ALTER TABLE users ADD c int NOT NULL; */ SELECT 1;'
+# A known limit, allowed on purpose. Once tags holds a row of a user, the old
+# code can no longer delete that user. Roll forward, or drop the constraint by hand.
+harmless 'CREATE TABLE tags (user_id int REFERENCES users (id)); ALTER TABLE tags ADD FOREIGN KEY (user_id) REFERENCES users (id);'
 
 NAME="a new table with NOT NULL columns, next to a nullable new column"
 repo create; add db/migrations/0002_teams.sql "$(printf -- '-- Add the teams table\nCREATE TABLE teams (\n  id bigint NOT NULL,\n  name text NOT NULL\n);')"; commit create

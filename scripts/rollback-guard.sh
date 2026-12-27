@@ -11,6 +11,10 @@
 # heuristic, not a proof. It refuses some safe migrations, and it can miss a
 # breaking one, for example in raw SQL that a program builds.
 #
+# It allows a foreign key from a new table to an existing one. The old code then
+# cannot delete a parent row that got child rows while the new version ran. Roll
+# forward, or drop the constraint by hand.
+#
 #   MIGRATIONS_DIR     the migrations folder, relative to APP_DIR.
 #   LIVE_MIGRATION     the newest migration that the live database applied.
 #                      Without it, the guard cannot tell which migrations ran.
@@ -62,7 +66,6 @@ patterns=(
   '\balter\s+(column\s+)?\S+\s+(set\s+data\s+)?type\b'
   '\b(drop|remove|rename|change)_[a-z_]+'
   '\btype_\s*='
-  '\bset\s+not\s+null\b'
 )
 
 # The leading number of the file name, or of its folder (Prisma). Tools such
