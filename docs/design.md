@@ -202,7 +202,7 @@ actionlint 1.7.12 does not know the `queue` key yet. CI ignores that one message
 
 ## Kamal moves traffic only after the new container is ready
 
-kamal-proxy calls `GET /up` on the new container once per second and moves traffic only after a 200 [17]. If `/up` never turns 200 before `deploy_timeout`, the deploy fails and traffic stays on the old container [18].
+kamal-proxy calls `GET /up` on the new container once per second and moves traffic only after a 2xx [82]. If `/up` gives no 2xx before `deploy_timeout`, the deploy fails and traffic stays on the old container [18]. The app must still answer exactly 200. The smoke test before the deploy and the poll of the public URL after it accept only a 200, so an app that answers 204 never gets past the smoke test.
 
 So `/up` is a readiness check. It returns 200 only after the schema is current and the database answers. In production, `.kamal/hooks/pre-deploy` runs the migrations as `<db>_owner` in a container of its own, before the new app container starts [74]. The app container holds only the `<db>_app` URL. That role has no DDL rights, so the app must not migrate at start on the server. The smoke test in CI runs no hook and gives the image one superuser URL to an empty database. An image whose `/up` needs the schema may apply pending migrations at start there. When nothing is pending, its start must run no DDL. `/up` checks no cache and no third-party API. A readiness check that depends on a shared service can pull every instance out of routing at once [19].
 
@@ -305,6 +305,8 @@ Smaller servers hold fewer apps. Change the Postgres settings in `platform/confi
 | CPX32 | 8 GB | 2 GB, 512MB, 100 | 512 MB | 1.5 GB | (8,192 - 1,536 - 2,048 - 512) / 640 = 6 |
 | CPX42 | 16 GB | 4 GB, 1GB, 200 | 512 MB | 2 GB | 15 |
 
+These counts leave no room for the monthly drill. With room for it, the counts are 1, 5 and 14. See [The drill copy is isolated](#the-drill-copy-is-isolated).
+
 ### What it costs
 
 Prices were checked on 20 December 2026, before VAT.
@@ -363,7 +365,7 @@ The restored database is a full copy of production. The drill starts it on a new
 
 If the runner dies, nothing runs the cleanup. So Postgres runs under `timeout`, which stops it after 45 minutes, and `--rm` then deletes the container and its volume. The next drill of the same repo, app and environment removes any network or container that a dead run left. A concurrency group runs one such job at a time, so a leftover with that label belongs to no live run. A drill that restored but could not clean up fails, because a copy of production is still on the server. No drill removes the objects of another app or environment.
 
-The scratch Postgres shares the server with the live apps. So it has a cap of 512 MB of memory and 1 CPU by default. The inputs `scratch_memory` and `scratch_cpus` change the caps. The app counts in [How many apps fit on one server](#how-many-apps-fit-on-one-server) leave no room for it on CPX32 and CPX42, so run one app less there or lower the cap. Only one drill runs on a server at a time. Each drill first starts a small container with the fixed name `slipway-drill-claim`. Docker gives a name to one container only, so this is a lock across repos. A drill waits up to 20 minutes for it, then it fails. The claim ends by itself after an hour, longer than a drill job can run, so a dead runner blocks the others for an hour at most.
+The scratch Postgres shares the server with the live apps. So it has a cap of 512 MB of memory and 1 CPU by default. The inputs `scratch_memory` and `scratch_cpus` change the caps. The container that claims the server takes 16 MiB more, so a drill needs 528 MiB. The app counts in [How many apps fit on one server](#how-many-apps-fit-on-one-server) leave 512 MiB on a CPX22, 256 MiB on a CPX32 and 128 MiB on a CPX42. That is too little on all three. So run one app less, or lower `scratch_memory` to what is left after the claim: `496m`, `240m` or `112m`. No test runs a real restore under a cap below 512 MB. Only one drill runs on a server at a time. Each drill first starts a small container with the fixed name `slipway-drill-claim`. Docker gives a name to one container only, so this is a lock across repos. A drill waits up to 20 minutes for it, then it fails. The claim ends by itself after an hour, longer than a drill job can run, so a dead runner blocks the others for an hour at most.
 
 The image marks itself unhealthy when no backup succeeded for 26 hours. `kamal accessory details` shows that. Healthchecks.io stays the alarm.
 
@@ -464,3 +466,4 @@ The backup image ships the license text of age, rclone and supercronic in `/usr/
 79. OpenTofu Docs, tofu init (`-lockfile`). https://opentofu.org/docs/cli/commands/init/
 80. Tailscale Docs, Update Tailscale. https://tailscale.com/kb/1067/update
 81. cloudflare/cloudflare provider v5.30.0, r2_bucket_lock and r2_bucket_lifecycle (create and update). https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/internal/services/r2_bucket_lock/resource.go and https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/internal/services/r2_bucket_lifecycle/resource.go
+82. basecamp/kamal-proxy v0.10.5, health check (any status from 200 to 299 passes). https://github.com/basecamp/kamal-proxy/blob/v0.10.5/internal/server/health_check.go
