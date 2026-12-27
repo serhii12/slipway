@@ -17,8 +17,9 @@ set -euo pipefail
 # shellcheck disable=SC2016 # The dollar signs belong to jq.
 filter='
   def columns: {ts_client_ids: "TS_CLIENT_ID", ts_audiences: "TS_AUDIENCE", backup_buckets: "R2_BUCKET"};
-  # A space, a backtick or a pipe could break out of a table cell.
-  def plain: type == "string" and . != "" and (test("[\\s`|]") | not);
+  # A space, a backtick or a pipe could break out of a table cell. Bash drops a
+  # NUL from the table that the JSON would keep.
+  def plain: type == "string" and . != "" and (test("[\\s`|[:cntrl:]]") | not);
   def fault:
     if . == null then "is missing"
     elif type != "object" or .sensitive != false then "is marked sensitive"

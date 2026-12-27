@@ -22,7 +22,8 @@ outputs() {
   jq -n --arg s "$SECRET" '
     def out: {sensitive: false, type: ["map", "string"], value: .};
     {ts_client_ids: ({shop: "Tshop-CNTRL"} | out), ts_audiences: ({shop: "api.tailscale.com/Tshop-CNTRL"} | out),
-     backup_buckets: ({blog: "acme-blog", shop: "acme-shop"} | out), servers: ({"prod-1": {ipv4: $s}} | out)}
+     backup_buckets: ({blog: "acme-blog", shop: "acme-shop"} | out), servers: ({"prod-1": {ipv4: $s}} | out),
+     registry_tokens: ({shop: $s} | out)}
     | '"$1" >"$WORK/outputs"
 }
 # summary: every run also checks that the marker reaches neither stream.
@@ -45,7 +46,7 @@ expect_json '{ts_client_ids: {shop: "Tshop-CNTRL"}, ts_audiences: {shop: "api.ta
 has '| App | `TS_CLIENT_ID` | `TS_AUDIENCE` | `R2_BUCKET` |'
 has '| `shop` | `Tshop-CNTRL` | `api.tailscale.com/Tshop-CNTRL` | `acme-shop` |'
 has '| `blog` | - | - | `acme-blog` |'
-if grep -qE 'servers|prod-1|Not shown' "$WORK/out"; then fail "$NAME: names more than the three"; fi
+if grep -qE 'servers|prod-1|registry_tokens|Not shown' "$WORK/out"; then fail "$NAME: names more than the three"; fi
 pass "prints $NAME"
 
 NAME="a sensitive output"
@@ -84,7 +85,7 @@ if grep -qE '^\||Not shown' "$WORK/out"; then fail "$NAME: has a table or a note
 pass "passes with $NAME"
 
 NAME="a value of another form"
-for value in '$s' '[$s]' 'null' '{shop: {id: $s}}' '{shop: null}' '{shop: "a\n```\n\($s)"}' '{shop: "a | \($s)"}' '{"a`\($s)": "b"}'; do
+for value in '$s' '[$s]' 'null' '{shop: {id: $s}}' '{shop: null}' '{shop: "a\n```\n\($s)"}' '{shop: "a | \($s)"}' '{"a`\($s)": "b"}' '{shop: "a\u0000\($s)"}' '{shop: "a\u001b\($s)"}'; do
   outputs ".ts_client_ids.value = $value"
   summary
   has 'Not shown: the output `ts_client_ids` does not map app names to plain text.'
