@@ -69,6 +69,10 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 4. A container keeps the log driver that it was made with. Reboot each accessory with `kamal accessory reboot`, and deploy each app again. A reboot of `platform-db` stops the database of every app on the server.
 5. In `/etc/apt/apt.conf.d/52slipway-reboot`, set `Unattended-Upgrade::Automatic-Reboot-Time` to `"04:30"`.
 
+### Added
+
+- `scripts/new-app.sh` does the file work for a new app: it copies the service templates, fills them in, pins them and prints the entry for `apps.auto.tfvars.json`. It is a dry run until you pass `--write`. See [README.md](README.md#adopt-slipway-in-a-new-service).
+
 ### Fixed
 
 - cloud-init did not reload sshd on a new Ubuntu 24.04 server, because `/run/sshd` did not exist yet and sshd had not started. It makes the folder first now.

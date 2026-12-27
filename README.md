@@ -79,6 +79,7 @@ The workflows of this repo run these tests on every pull request, except the las
 | Forget the bucket of a retired app, and delete neither the bucket nor its lock | [infra/modules/r2-backups/tests/retire.sh](infra/modules/r2-backups/tests/retire.sh) |
 | Refuse a trust rule with a wildcard or without an ID, one repo for two apps, and an app on the Infisical server | [infra/modules/tailnet/tests/policy.tftest.hcl](infra/modules/tailnet/tests/policy.tftest.hcl) |
 | Pin a service repo or infra repo to one Slipway commit on the default branch | [tests/pin-slipway.sh](tests/pin-slipway.sh) |
+| Fill in the files of a new app, and refuse a bad name, a repo without IDs and a symlink. `gh` is a stand-in. | [tests/new-app.sh](tests/new-app.sh) |
 | Deploy, roll back, back up, drill and restore on one local machine, with two apps. A person runs this. CI does not. | [tests/e2e/README.md](tests/e2e/README.md) |
 
 ### Built, never run on real accounts
@@ -146,6 +147,8 @@ The workflows of this repo run these tests on every pull request, except the las
 | `templates/platform/` | The shared Postgres and collector of each server, for your private infra repo |
 | `templates/infisical/` | A self-hosted Infisical, for your private infra repo |
 | `templates/infra-repo/` | Workflow for your private infra repo |
+| `scripts/new-app.sh` | Copies the service templates into a new app's repo, fills them in, pins them and prints the app's infra entry |
+| `scripts/app-name.sh` | The rules for app names, which `new-app.sh` and `app-database.sh` share |
 | `scripts/app-database.sh` | Makes or updates one app's database and roles on the shared Postgres |
 | `scripts/plan-guard.sh` | Refuses an infra plan that harms a server or a backup without a named manual run |
 | `scripts/pin-slipway.sh` | Pins a service repo or infra repo to one Slipway commit |
@@ -325,6 +328,8 @@ Do these steps for each new app, in its own repo. The repo needs its own workflo
 On the server, the app must not migrate at start. Its role `<db>_app` has no DDL rights. A start that runs DDL stops with `permission denied for schema public`, and the deploy fails after about two minutes. Only a deploy runs the pre-deploy hook. `kamal app boot` does not, so a restore ends with a deploy too.
 
 The CI smoke test runs no hook. It starts the image as a superuser on an empty database, with only `DATABASE_URL` and `PORT` set. If your `/up` needs the schema, the start command may apply pending migrations there. When nothing is pending, it must run no DDL, not even `CREATE TABLE IF NOT EXISTS`.
+
+`scripts/new-app.sh` does steps 1 to 4, 14 and 15, and prints the entry for step 5. Run it from a Slipway checkout at the commit that you pin. It needs bash 4 or newer, `gh`, `jq` and `patch`. `--help` lists the flags. It is a dry run until you pass `--write`. It ends with the steps that are left.
 
 1. Copy `templates/service/.github/`, `templates/service/config/deploy.yml`, `templates/service/.kamal/secrets` and `templates/service/.kamal/hooks/pre-deploy` into the service repo. Keep the hook executable.
 2. Replace every `<...>` value in those files. Use a `service` name that no other app on the server uses. Write it as plain text, and give the `app` input of each workflow the same name. Set `MIGRATIONS_TABLE` and `MIGRATIONS_COLUMN` for your migration tool. The template lists common tools. Set `migrate_command` in the hook.
