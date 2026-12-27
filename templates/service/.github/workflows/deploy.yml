@@ -1,22 +1,25 @@
-# Deploys after the ci workflow passes on the default branch. A manual run
-# on the default branch deploys one chosen commit, for example onto a replaced
-# server. It does not wait for ci, so pick a commit that passed.
+# Deploys after the ci workflow passes on the default branch. This template
+# ships no ci. The repo needs its own workflow with the name ci that runs on each
+# push to the default branch, or nothing deploys by itself. A manual run on the
+# default branch deploys one chosen commit, for example the first one, or onto a
+# replaced server. It does not wait for ci, so give the SHA of a commit that passed.
 # Run scripts/pin-slipway.sh from the Slipway repo to replace <full-sha>.
 name: deploy
 
 on:
   workflow_run:
+    # The name of your own workflow, not its file name.
     workflows: [ci]
     types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
       sha:
-        description: Full commit SHA to deploy. Empty means the newest commit on the default branch.
+        description: Full SHA of a commit that passed ci. Empty means the newest commit on the default branch, tested or not.
         type: string
         default: ""
       first_deploy:
-        description: Only for the first deploy of the app, or its first deploy onto a replaced server.
+        description: Only for the first deploy of the app, its first deploy onto a replaced server, or the end of a restore.
         type: boolean
         default: false
 

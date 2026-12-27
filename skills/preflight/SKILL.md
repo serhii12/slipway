@@ -20,8 +20,9 @@ Report each item as pass, fail or unknown, with the file and line or the command
 8. The repo variables `TS_CLIENT_ID`, `TS_AUDIENCE`, `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT` exist. Evidence: `gh variable list`.
 9. The repo has no Actions secrets for deploys. Evidence: the owner's word or the settings page. Otherwise report unknown.
 10. The Dockerfile accepts `ARG GIT_SHA` and the app serves `GET /up` and `GET /version.json`.
-11. `curl -fsS https://<host>/up` fails or answers. Record which. A new app has no answer yet, so its first deploy is a manual run with `first_deploy` set to `true`. `deploy.yml` still has `first_deploy: ${{ inputs.first_deploy || false }}`.
+11. `curl -fsS https://<host>/up` fails or answers. Record which. A new app has no answer yet, so its first deploy is a manual run with `first_deploy` set to `true` and `sha` set to a commit that passed `ci`. `deploy.yml` still has `first_deploy: ${{ inputs.first_deploy || false }}`.
 12. `rollback.yml` sets `migrations_dir` to a folder that exists, relative to `app_dir`, and sets `host`.
+13. The repo has a workflow with the name `ci` that runs on each push to the default branch. The deploy waits for it.
 
 Separate what the files declare from what you observed and from what is unknown.
 
