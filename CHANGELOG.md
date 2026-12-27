@@ -69,10 +69,6 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 4. A container keeps the log driver that it was made with. Reboot each accessory with `kamal accessory reboot`, and deploy each app again. A reboot of `platform-db` stops the database of every app on the server.
 5. In `/etc/apt/apt.conf.d/52slipway-reboot`, set `Unattended-Upgrade::Automatic-Reboot-Time` to `"04:30"`.
 
-### Added
-
-- `scripts/new-app.sh` does the file work for a new app: it copies the service templates, fills them in, pins them and prints the entry for `apps.auto.tfvars.json`. It is a dry run until you pass `--write`. See [README.md](README.md#adopt-slipway-in-a-new-service).
-
 ### Fixed
 
 - cloud-init did not reload sshd on a new Ubuntu 24.04 server, because `/run/sshd` did not exist yet and sshd had not started. It makes the folder first now.
@@ -113,6 +109,7 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 
 ### Added
 
+- `scripts/new-app.sh` does the file work for a new app: it copies the service templates, fills them in, pins them and prints the entry for `apps.auto.tfvars.json`. It is a dry run until you pass `--write`. See [README.md](README.md#adopt-slipway-in-a-new-service). It never prints the text of a file that exists in the target. `tests/new-app.sh` tests it.
 - `scripts/plan-guard.sh` checks every infra plan before the apply. `tests/plan-guard.sh` tests it. On a pull request, it only warns about a change that one named manual run can apply. It refuses to replace or delete a server that is still locked, a named run without exactly one matching change, a new server without a new tailnet key, and a weaker lock on the same bucket under any resource name.
 - The infra workflow takes `unlock_server`, `resize_server` and `destroy_server` next to `replace_server`.
 - The infra workflow removes the provider credentials from the job env after the OpenTofu steps.

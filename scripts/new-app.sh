@@ -37,6 +37,10 @@
 #   --write               write the files
 #   --slipway-url, --no-image-check, --allow-unmerged
 #                         go to pin-slipway.sh. The first is its --url
+#
+# Network: gh reads the service repo. The pin step asks the Slipway repo on
+# GitHub for the commit. Without --no-image-check, it also asks GHCR for the
+# backup image and, when gh is signed in, GitHub for the attestation of it.
 set -euo pipefail
 
 [ "${BASH_VERSINFO[0]}" -ge 4 ] || { echo "new-app: needs bash 4 or newer, this is $BASH_VERSION. On macOS, run: brew install bash" >&2; exit 2; }
@@ -45,7 +49,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/app-name.sh
 . "$ROOT/scripts/app-name.sh"
 
-usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 die() { echo "new-app: $*" >&2; exit 1; }
 warn() { echo "Warning: $*" >&2; }
 
@@ -115,7 +119,7 @@ done
 repo_re='^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'
 [[ "$repo" =~ $repo_re ]] || die "--repo must be OWNER/REPO."
 [[ "$slipway_repo" =~ $repo_re ]] || die "--slipway-repo must be OWNER/REPO."
-[[ "$slipway_ref" != -* ]] || die "--slipway-ref must be a tag, a branch or a SHA."
+[[ "$slipway_ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "--slipway-ref must be a tag, a branch or a SHA, of letters, digits, dots, dashes, underscores and slashes."
 label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
 [[ "$hostname" =~ ^($label\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ && "${#hostname}" -le 253 ]] \
   || die "--hostname must be a lowercase host name such as shop.example.com, without https:// or a path."
@@ -126,8 +130,10 @@ bucket="$bucket_prefix-$app"
 [[ "$account_id" =~ ^[0-9a-f]{32}$ ]] || die "--backup-account-id must be a Cloudflare account ID: 32 characters of 0-9 and a-f."
 [[ "$migrate_command" =~ ^[A-Za-z0-9_./][A-Za-z0-9_./:=@%+,\ -]*$ ]] \
   || die "--migrate-command must be a program and its arguments. The hook splits it on spaces and runs no shell, so quotes, variables and operators do not work. Put such a command in a script in the image."
-[[ "$migrations_dir" =~ ^[A-Za-z0-9_.][A-Za-z0-9_./-]*$ && "/$migrations_dir/" != */../* ]] \
-  || die "--migrations-dir must be a relative folder without .. in it."
+# The rollback guard refuses the top folder of the repo, so a plain dot fails
+# every rollback.
+[[ "$migrations_dir" =~ ^[A-Za-z0-9_.][A-Za-z0-9_./-]*$ && "/$migrations_dir/" != *//* && "/$migrations_dir/" != */./* && "/$migrations_dir/" != */../* ]] \
+  || die "--migrations-dir must be a folder below the top of the repo, such as db/migrate, without . or .. in it."
 name_re='^[A-Za-z_][A-Za-z0-9_]*$'
 [[ "$migrations_schema" =~ $name_re ]] || die "--migrations-schema must be letters, digits and underscores."
 [[ "$migrations_table" =~ $name_re ]] || die "--migrations-table must be letters, digits and underscores. Name the schema with --migrations-schema."
@@ -141,8 +147,14 @@ case "$attest" in ""|true|false) ;; *) die "--attest must be true or false." ;; 
 # shellcheck disable=SC2046 # one variable name per word
 unset $(git rev-parse --local-env-vars)
 
+# A command substitution drops a newline at the end, so such a name would turn
+# into the name of another folder.
+[[ "$target" != *[[:cntrl:]]* ]] || die "--target must not hold a control character."
 [ -d "$target" ] || die "No such folder: $target"
-dir="$(cd "$target" && pwd -P)"
+# cd -P reads .. after a symlink as the kernel does. So the checks below see the
+# folder that a write would reach.
+dir="$(CDPATH='' cd -P -- "$target" && pwd -P)"
+[ "$dir" -ef "$target" ] || die "Cannot resolve $target to one folder."
 [ "$(git -C "$dir" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || die "$target is not a git checkout."
 # GitHub reads workflows from the top folder only.
 [ -z "$(git -C "$dir" rev-parse --show-cdup)" ] || die "$target is not the top folder of its git checkout."
@@ -151,19 +163,23 @@ dir="$(cd "$target" && pwd -P)"
 mapfile -t files < <(git -C "$ROOT/templates/service" ls-files)
 [ "${#files[@]}" -gt 0 ] || die "Found no templates. Run this from a git checkout of Slipway."
 
-for file in "${files[@]}"; do
-  path="$dir"
+# check_path FILE: no part of the path of FILE in the target may be a symlink.
+check_path() {
+  local file="$1" path="$dir" part parts
   IFS=/ read -r -a parts <<<"$file"
   for part in "${parts[@]}"; do
     path="$path/$part"
-    [ ! -L "$path" ] || die "${path#"$dir"/} is a symlink in $target. A write could land outside the checkout. Replace it with a real file or folder."
+    [ ! -L "$path" ] || die "${path#"$dir"/} is a symlink in $target. A read or a write could land outside the checkout. Replace it with a real file or folder. Nothing was written through it."
     if [ "$path" = "$dir/$file" ]; then
       [ ! -e "$path" ] || [ -f "$path" ] || die "$file exists in $target and is not a file."
     else
       [ ! -e "$path" ] || [ -d "$path" ] || die "${path#"$dir"/} exists in $target and is not a folder."
     fi
   done
-done
+}
+check_paths() { local file; for file in "${files[@]}"; do check_path "$file"; done; }
+# Before gh and git run, so a bad target costs no call.
+check_paths
 
 info="$(gh api "repos/$repo")" || die "gh cannot read $repo. Check the name, and run gh auth login if gh is not signed in."
 # jq fails on an answer that is not JSON, and a missing ID turns into null here.
@@ -207,7 +223,7 @@ stage="$WORK/stage"
 # YAML reads a bare no, on or 12 as something other than text.
 yaml() {
   case "${1,,}" in
-    true|false|yes|no|on|off|null|y|n|[0-9._]*) printf '"%s"' "$1" ;;
+    true|false|yes|no|on|off|null|y|n|[0-9._+-]*) printf '"%s"' "$1" ;;
     *) printf '%s' "$1" ;;
   esac
 }
@@ -221,6 +237,8 @@ for file in "${files[@]}"; do
     -e "s#<owner>/slipway/#$slipway_repo/#g" \
     -e "s#ghcr\\.io/<owner>/slipway-backup#ghcr.io/${slipway_repo,,}-backup#g" \
     -e "s#^image: <owner>/<app>\$#image: ${owner,,}/$app#" \
+    -e "s#^( *host: )<app>\\.example\\.com\$#\\1$(yaml "$hostname")#" \
+    -e "s#^( *username: )<owner>\$#\\1$(yaml "$owner")#" \
     -e "s#<app>\\.example\\.com#$hostname#g" \
     -e "s#<project>-prod-backups-<app>#$bucket#g" \
     -e "s#<backup-account-id>#$account_id#g" \
@@ -266,30 +284,35 @@ for file in "${files[@]}"; do
   done < <(sed -E 's/(^|[[:space:]])#.*$//' "$stage/$file" | grep -oE '<[a-z][a-z_-]*>' || true)
 done
 
+# gh and git ran since the first check. A link that appeared in between must
+# not be read or written through.
+check_paths
+
 echo
 echo "== Files in $dir"
 changed=()
 blocked=()
+hidden=false
 for file in "${files[@]}"; do
   dest="$dir/$file"
   if [ ! -e "$dest" ]; then
     state=new
-    old=/dev/null
   elif ! cmp -s "$stage/$file" "$dest"; then
     state=differs
-    old="$dest"
+    hidden=true
     $overwrite || blocked+=("$file")
   elif [ -x "$ROOT/templates/service/$file" ] && [ ! -x "$dest" ]; then
     state="not executable"
-    old="$dest"
   else
     echo "unchanged: $file"
     continue
   fi
   changed+=("$file")
   echo "$state: $file"
-  $write || diff -u --label "$old" --label "$file" "$old" "$stage/$file" || true
+  # The text of a file that exists never reaches the output. It can hold a secret.
+  $write || [ "$state" != new ] || diff -u --label /dev/null --label "$file" /dev/null "$stage/$file" || true
 done
+! $hidden || echo "The output leaves out the text of a file that exists. After a run with --write --overwrite, git diff shows the change."
 if [ "${#blocked[@]}" -gt 0 ]; then
   die "These files exist and differ: ${blocked[*]}. Nothing was written. Pass --overwrite to replace them."
 fi
@@ -299,13 +322,17 @@ if [ "${#changed[@]}" -eq 0 ]; then
 elif $write; then
   for file in "${changed[@]}"; do
     dest="$dir/$file"
+    check_path "$file"
     mkdir -p "$(dirname "$dest")"
     # A rename replaces the name itself. A write into the old file would also
     # change a hard link to it somewhere else.
     tmp="$(mktemp "$dest.XXXXXX")"
-    cat "$stage/$file" >"$tmp"
-    if [ -x "$ROOT/templates/service/$file" ]; then chmod 0755 "$tmp"; else chmod 0644 "$tmp"; fi
-    mv -f "$tmp" "$dest"
+    mode=0644
+    [ ! -x "$ROOT/templates/service/$file" ] || mode=0755
+    if ! { cat "$stage/$file" >"$tmp" && chmod "$mode" "$tmp" && mv -f "$tmp" "$dest"; }; then
+      rm -f "$tmp"
+      die "Cannot write $file. Files before it in the list above are written."
+    fi
   done
   echo "Written."
 else
@@ -324,15 +351,16 @@ echo "== Entry for apps in apps.auto.tfvars.json of the infra repo"
 jq -n --arg name "$app" --arg hostname "$hostname" --arg server "$server" --arg repo "$repo_id" \
   '{name: $name, hostname: $hostname, server: $server, repo: $repo, ci_enabled: true}'
 
-age_step="Create the age key pair. Its public key is in the files already."
-[ -n "$age_recipient" ] || age_step="Create the age key pair. Put the public key in AGE_RECIPIENT in config/deploy.yml."
+# A second pair would give the drill a secret key that fits no dump.
+age_step="Skip step 7. You passed the public age key, so use the pair that it belongs to and create no other. Its secret key line goes into the project $app-drill in step 9."
+[ -n "$age_recipient" ] || age_step="Create the age key pair for this app (step 7). Put the public key in AGE_RECIPIENT in config/deploy.yml before the merge."
 cat <<STEPS
 
 == What you do next. The step numbers are those of README.md, "Adopt Slipway in a new service"
 1. Read the files. Check the port 3000, the health check and the memory limit in config/deploy.yml. Give the drill an hour of its own in restore-drill.yml. The repo needs a workflow with the name ci.
 2. Add the entry above to the infra repo and merge it (step 5).
 3. Create the R2 token for the bucket $bucket only (step 6).
-4. $age_step (step 7)
+4. $age_step
 5. Create the two Healthchecks.io checks, and the Infisical projects and identities (steps 8 to 12). The subject is repo:$repo_id:ref:refs/heads/main
 6. Set the GitHub variables of $repo (step 13).
 7. Make the database and its roles with scripts/app-database.sh $app (step 16). Boot the backup accessory (step 17).

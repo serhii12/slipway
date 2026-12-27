@@ -25,6 +25,8 @@ SHA="$(g rev-parse HEAD)"
 mkdir "$WORK/bin" "$WORK/tmp"
 cat >"$WORK/bin/gh" <<SH
 #!/bin/sh
+# A test can change the target while the script waits for gh.
+if [ -f "$WORK/plant" ]; then . "$WORK/plant"; fi
 case "\$*" in
   "api repos/"*/actions/oidc/customization/sub) [ -f "$WORK/sub.json" ] && cat "$WORK/sub.json" ;;
   "api repos/"*) [ -f "$WORK/repo.json" ] && cat "$WORK/repo.json" ;;
@@ -91,6 +93,9 @@ step() {
 INPUTS="Check the inputs"
 CHECK="Check the service and the image in config/deploy.yml"
 input() { ruby -ryaml -e 'puts YAML.load_file(ARGV[0])["jobs"].values[0]["with"][ARGV[1]].inspect' "$T/.github/workflows/$1.yml" "$2"; }
+# value FILE KEY...: the value at that path with its type, as Kamal's YAML reader sees it.
+value() { ruby -ryaml -e 'v = YAML.load_file(ARGV[0]).dig(*ARGV[1..]); puts "#{v.class} #{v}"' "$T/$1" "${@:2}"; }
+text() { [ "$(value "$1" "${@:3}")" = "String $2" ] || fail "$1 ${*:3} is $(value "$1" "${@:3}"), not the text $2"; }
 
 # --- A dry run shows the files and writes nothing.
 fresh
@@ -125,6 +130,8 @@ has config/deploy.yml "  host: shop.example.net"
 has config/deploy.yml "    host: web-7"
 has config/deploy.yml "    image: ghcr.io/kit/slipway-backup:$SHA"
 has config/deploy.yml "        R2_BUCKET: acme-prod-backups-shop-api"
+has config/deploy.yml "        MIGRATIONS_SCHEMA: public"
+has config/deploy.yml "        MIGRATIONS_TABLE: schema_migrations"
 has config/deploy.yml "        MIGRATIONS_COLUMN: version"
 has config/deploy.yml "        RCLONE_CONFIG_R2_ENDPOINT: https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
 has .kamal/hooks/pre-deploy 'migrate_command="bin/rails db:migrate"'
@@ -136,6 +143,7 @@ pass "a write gives files that pass the checks of deploy.yml, with the same app 
 
 # --- Only the age key is left, and the script says so.
 says "Left for you: config/deploy.yml: <age-public-key>"
+says "Create the age key pair for this app (step 7)"
 left="$(cd "$T" && grep -rnE '<(app|owner|full-sha|sha|project|backup-account-id|migrate-command|migrations-dir)>|prod-1|example\.com' .github .kamal config \
   | grep -vE ':[0-9]+: *#' || true)"
 [ -z "$left" ] || fail "placeholders left: $left"
@@ -167,6 +175,9 @@ refused "exist and differ: config/deploy.yml" --age-recipient "$AGE"
 accepted --write --overwrite --age-recipient "$AGE"
 has config/deploy.yml "        AGE_RECIPIENT: $AGE"
 if grep -q "Left for you" "$WORK/out"; then fail "reports a placeholder that it filled"; fi
+# A second pair would not fit the key in the files.
+says "create no other"
+if grep -q "Create the age key pair" "$WORK/out"; then fail "tells the owner to create a second age key pair"; fi
 fresh
 mkdir "$T/config"
 echo "mine: true" >"$T/config/deploy.yml"
@@ -196,6 +207,9 @@ for APP in app shop-app-api platform-tools no; do
   accepted --write
   step "$CHECK" || fail "deploy.yml refuses the config of $APP: $(cat "$WORK/step.out")"
   [ "$(input rollback app)" = "\"$APP\"" ] || fail "rollback.yml has app $(input rollback app), not $APP"
+  text config/deploy.yml "$APP" service
+  text config/deploy.yml "$APP" env clear OTEL_SERVICE_NAME
+  text config/deploy.yml "$APP" accessories backup env clear APP
 done
 APP=shop-api
 pass "bad, reserved and platform names are refused before anything else, and deploy.yml agrees"
@@ -277,7 +291,55 @@ mkdir "$T/config"
 ln "$WORK/outside/deploy.yml" "$T/config/deploy.yml"
 accepted --write --overwrite
 [ "$(cat "$WORK/outside/deploy.yml")" = outside ] || fail "wrote through a hard link"
-pass "a symlink in the target is refused, and nothing outside the target changes"
+# gh runs between the first check and the write. A link that appears then must stop the run.
+fresh
+echo "[ -L '$T/config' ] || ln -s '$WORK/outside' '$T/config'" >"$WORK/plant"
+if run --write --overwrite; then fail "wrote after a symlink appeared"; fi
+rm "$WORK/plant"
+says "config is a symlink"
+[ "$(cat "$WORK/outside/deploy.yml")" = outside ] || fail "wrote through a symlink that appeared late"
+[ "$(find "$WORK/outside" -type f | wc -l)" -eq 1 ] || fail "wrote into a folder outside the target through a late symlink"
+pass "a symlink in the target is refused, also a late one, and nothing outside the target changes"
+
+# --- A target whose name resolves to another folder.
+fresh
+NL="$T"$'\n'
+git -c init.defaultBranch=main init -q "$NL"
+FLAGS[1]="$NL"
+if run --write; then fail "accepted a target with a newline in its name"; fi
+says "control character"
+rm -rf "$NL"
+mkdir -p "$WORK/far/sub"
+ln -s "$WORK/far/sub" "$T/link"
+FLAGS[1]="$T/link/.."
+if run --write; then fail "took link/.. for the folder that holds the link"; fi
+says "is not a git checkout"
+flags
+[ ! -e "$T/config" ] && [ ! -e "$WORK/far/config" ] || fail "wrote into a folder that the target did not name"
+pass "a target is the folder that its name reaches on disk"
+
+# --- The text of a file that exists. It can be a secret.
+fresh
+mkdir "$T/.kamal"
+echo "TOKEN=canary-4711" >"$T/.kamal/secrets"
+for mode in "" --overwrite; do
+  run ${mode:+"$mode"} || true
+  if grep -q canary-4711 "$WORK/out"; then fail "a dry run printed the text of a file that exists"; fi
+done
+says "leaves out the text of a file that exists"
+pass "a dry run never prints the text of a file that exists"
+
+# --- An owner and a host name that YAML reads as another type.
+for login in no 123; do
+  fresh
+  edit repo.json ".owner.login = \"$login\""
+  echo "{\"sub_claim_prefix\":\"repo:$login@1001/shop-api@2002\"}" >"$WORK/sub.json"
+  accepted --write --repo "$login/shop-api" --hostname 1.e-3
+  text config/deploy.yml "$login" registry username
+  text config/deploy.yml "$login/shop-api" image
+  text config/deploy.yml 1.e-3 proxy host
+done
+pass "an owner and a host name stay text in the YAML"
 
 # --- Flags.
 fresh
@@ -295,6 +357,9 @@ bad --server 'web 7'
 bad --backup-account-id 123
 bad --migrations-dir ../db
 bad --migrations-dir /db
+# The rollback guard refuses the top folder, so these would fail every rollback.
+for folder in . ./db db/ db/./migrate db//migrate; do bad --migrations-dir "$folder"; done
+for ref in 'v1&x' 'v1#x' '-v1'; do bad --slipway-ref "$ref"; done
 bad --migrations-table public.schema_migrations
 bad --migrations-column 'id; x'
 bad --attest maybe
