@@ -45,6 +45,7 @@ for d in infra/envs/* infra/modules/*; do (cd "$d" && tofu init -backend=false >
 infra/modules/r2-backups/tests/retire.sh
 tests/plan-guard.sh
 tests/pin-slipway.sh
+tests/new-app.sh
 tests/rollback-guard.sh
 tests/app-database.sh
 tests/deploy-image.sh
