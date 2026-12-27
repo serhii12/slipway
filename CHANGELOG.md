@@ -92,8 +92,8 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - [docs/restore.md](docs/restore.md) keeps the maintenance page up during the swap, and boots the app with its secrets and the live SHA.
 - `kamal registry logout` for the platform service has `-d <server>` in the docs.
 - The rollback guard skipped a migration with a special character in its path, and one with the same text as another. It checks both now, and it refuses when git fails.
+- A string, a quoted name or a comment could hide a new rule from the rollback guard, and `SET NOT NULL` on a new table was refused. The guard reads them as Postgres does now. It allows a foreign key from a new table to an existing one. [docs/design.md](docs/design.md#schema-changes-ship-in-two-releases) states what that can break.
 - The backup image build retries a failed download.
-
 - Two drills that started together could both start a scratch Postgres, and a drill could remove the running one of another environment.
 - The smoke test went on when it could not remove its container.
 - The log masks the registry token of the image lookup.

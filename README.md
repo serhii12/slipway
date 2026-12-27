@@ -236,7 +236,7 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
 
 ## Day-two operations
 
-- Roll back: run the `rollback` workflow in the service repo on `main`, with the last good SHA and the app name as confirmation. It refuses to cross a migration that can break the old code.
+- Roll back: run the `rollback` workflow in the service repo on `main`, with the last good SHA and the app name as confirmation. It refuses to cross a migration that can break the old code. It allows a foreign key from a new table, which can block deletes of a parent row. See [docs/design.md](docs/design.md#schema-changes-ship-in-two-releases).
 - Restore a database: [docs/restore.md](docs/restore.md).
 - Replace, resize or remove a server: [docs/host-replacement.md](docs/host-replacement.md). Each needs a manual infra run that names the server. A replacement or a delete needs an unlock run first. Change one server at a time.
 - Cut off an app's CI, or retire an app: [docs/retire-an-app.md](docs/retire-an-app.md). The backups stay.
