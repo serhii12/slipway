@@ -87,22 +87,47 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
 
    If you do not see "receipt matches", stop. Two empty files are no match: then a command in step 6 or 7 failed. Drop `${DB}_restore`, pick another dump and go back to step 4.
 
-9. Collect two facts while nothing has changed yet. First, check whether the original database still exists.
+9. Hold new deploys and collect two facts. The app itself does not change yet.
 
-   ```sh
-   docker exec -u postgres platform-db psql -X -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = '$DB'"
-   ```
+   1. Stop and ask the owner before you hold deploys. In the service repo, write down the Actions settings, then turn GitHub Actions off. This stops every workflow of the repo, `ci` too.
 
-   `1` means that it exists. `0` means that it is missing. Step 11 needs the answer.
+      ```sh
+      gh api repos/<owner>/<service-repo>/actions/permissions
+      gh api -X PUT repos/<owner>/<service-repo>/actions/permissions -F enabled=false
+      gh run list --repo <owner>/<service-repo> --limit 10
+      ```
 
-   Then write down the live SHA. Read `sha` from `https://<app host>/version.json`. If the app does not answer, take the SHA from the newest successful `deploy` or `rollback` run whose log names one. A deploy that was skipped names none. Do not use the commit that the run list shows. It can be another one.
+      If a `deploy` or `rollback` run is queued or in progress, wait until it ends. Do not cancel it, because a half-finished run can leave the Kamal lock held. If you stop before step 13, turn Actions on again as in step 13.
 
-   ```sh
-   cd <app checkout>
-   gh run list --workflow deploy.yml --status success --limit 5
-   gh run list --workflow rollback.yml --status success --limit 5
-   gh run view <run id> --log | grep -oE 'Live( after rollback)?: [0-9a-f]{40}'
-   ```
+   2. Check whether the original database still exists.
+
+      ```sh
+      docker exec -u postgres platform-db psql -X -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = '$DB'"
+      ```
+
+      `1` means that it exists. `0` means that it is missing. Step 11 needs the answer.
+
+   3. Read the live SHA from the server. A failed run can still have installed a newer image, so the newest successful run does not prove what is live.
+
+      ```sh
+      docker ps -a --filter "label=service=$APP" --filter label=role \
+        --format '{{.CreatedAt}}  {{.State}}  {{.Label "role"}}  {{.Image}}  {{.Label "org.opencontainers.image.revision"}}'
+      ```
+
+      The newest container is on top. For each role, take the newest one that is `running` or `restarting`. Only if there is none, take the newest one of all. A newer container that is stopped comes from a deploy that failed to boot. The tag of the image and the last column both name the commit. An image ID in place of a tag means that the tag moved. Then use the last column.
+
+   4. Compare that SHA with the newest runs, the failed ones too. Do not use the commit that the run list shows. It can be another one.
+
+      ```sh
+      cd <app checkout>
+      gh run list --all --workflow deploy.yml --limit 5
+      gh run list --all --workflow rollback.yml --limit 5
+      gh run view <run id> --log | grep -oE '(Live( after rollback)?:|never served) [0-9a-f]{40}'
+      ```
+
+      Kamal finished in each run that prints such a line, also in a run that says `never served`. The newest of them must name the SHA from the server. A run that was skipped, or that failed before Kamal finished, prints none. If the app still answers, `sha` in `https://<app host>/version.json` must be the same too.
+
+   5. Write down the live SHA. Stop and ask the owner if no container is left, if two roles or two columns name different commits, if no run names a SHA, or if the server and the runs disagree. Do not guess. An older commit can break on the data.
 
 10. Stop and ask the owner before this step. Ask for steps 10 to 13 together, the deploy too. The app is down until step 13. Show the maintenance page and stop the app container.
 
@@ -143,9 +168,16 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
 
 13. Deploy the live SHA from step 9 again, then end maintenance.
 
-    1. In the service repo, open Actions, then the `deploy` workflow. Run it on `main` with `sha` set to that SHA and `first_deploy` set to `true`. The maintenance page answers 503 on `/version.json`, so a run without `first_deploy` stops.
-    2. Wait until the step `Deploy the tested image` is green. If it fails, leave maintenance on. Fix the cause and run the workflow again.
-    3. End maintenance within four minutes. The proxy keeps the maintenance page after a deploy, and the last step of the run waits for the public URL.
+    1. Turn GitHub Actions on again, with the value of `allowed_actions` from step 9. Then check that the settings are the ones that you wrote down. Merge nothing until step 14 passes, because a merge can start a deploy of its own.
+
+       ```sh
+       gh api -X PUT repos/<owner>/<service-repo>/actions/permissions -F enabled=true -f allowed_actions=<value>
+       gh api repos/<owner>/<service-repo>/actions/permissions
+       ```
+
+    2. In the service repo, open Actions, then the `deploy` workflow. Run it on `main` with `sha` set to that SHA and `first_deploy` set to `true`. The maintenance page answers 503 on `/version.json`, so a run without `first_deploy` stops.
+    3. Wait until the step `Deploy the tested image` is green. If it fails, leave maintenance on. Fix the cause and run the workflow again.
+    4. End maintenance within four minutes. The proxy keeps the maintenance page after a deploy, and the last step of the run waits for the public URL.
 
        ```sh
        cd <app checkout>
