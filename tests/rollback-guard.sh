@@ -158,6 +158,10 @@ matches "$(printf "COPY log FROM stdin;\n\"some\n\\\\.\nALTER TABLE users ADD c 
 matches "$(printf 'COPY public.log (v) FROM stdin WITH (FORMAT text);\nCREATE TABLE users (id int);\n\\.\nALTER TABLE users ADD c int NOT NULL;')"
 # psql runs the rest of the COPY line after the rows.
 matches "$(printf 'COPY log FROM stdin; ALTER TABLE users ADD c int NOT NULL;\nx\n\\.')"
+# A string that goes on after a line break keeps its kind.
+matches "$(printf "ALTER TABLE users ADD c text DEFAULT E'abc'\n'\\\\';' CHECK (id > 0);")"
+matches "$(printf "ALTER TABLE users ADD c text DEFAULT E'abc' -- note\n  '\\\\';' CHECK (id > 0);")"
+matches "$(printf "ALTER TABLE users ADD c text DEFAULT 'abc'\n'\\\\' CHECK (id > 0);")"
 matches 'execute "ALTER TABLE users ALTER c1 SET NOT NULL"' db/migrations/0002_x.rb
 matches 'db.Exec("ALTER TABLE users ADD c int\nNOT NULL")' db/migrations/0002_x.go
 # A language that the guard does not know.

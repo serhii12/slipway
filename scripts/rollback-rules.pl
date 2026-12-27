@@ -70,9 +70,12 @@ sub statements {
   my (@out, @literals);
   my $text = '';
   my $end = sub { push @out, [$text, [@literals]]; $text = ''; @literals = () };
+  # Postgres joins two literals with a line break between them, and the second
+  # one keeps the kind of the first. So '\' can go on after an E'' string.
+  my $escapes = 0;
+  my $goes_on = sub { @literals && substr($text, -80) =~ /''\s*\n\s*$/ };
   my $literal = sub {
-    # Postgres joins two literals with a line break between them.
-    if (@literals && substr($text, -80) =~ /''\s*\n\s*$/) { $literals[-1] .= shift }
+    if ($goes_on->()) { $literals[-1] .= shift }
     else { push @literals, shift; $text .= "''" }
   };
   pos($s) = 0;
@@ -83,12 +86,17 @@ sub statements {
     if ($c =~ /\s/ && $s =~ /\G\s+/gc) { $text .= $& =~ /[\r\n]/ ? "\n" : ' ' }
     elsif ($c eq '-' && $s =~ /\G--[^\r\n]*/gc) { $text .= ' ' }
     elsif ($c eq '/' && $s =~ m{\G(/\*(?:[^*/]++|\*(?!/)|/(?!\*)|(?1))*+\*/)}gc) { $text .= ' ' }
-    elsif ($c =~ /[eE]/ && $s =~ /\G[eE]'((?:[^'\\]++|\\.|'')*+)'/gcs) {
+    elsif (($c =~ /[eE]/ || ($c eq "'" && $escapes && $goes_on->())) && $s =~ /\G[eE]?'((?:[^'\\]++|\\.|'')*+)'/gcs) {
       my $value = $1;
       $value =~ s/\\[nrt]/ /g; $value =~ s/\\(.)/$1/gs; $value =~ s/''/'/g;
       $literal->($value);
+      $escapes = 1;
     }
-    elsif ($c eq "'" && $s =~ /\G'((?:[^']++|'')*+)'/gc) { (my $value = $1) =~ s/''/'/g; $literal->($value) }
+    elsif ($c eq "'" && $s =~ /\G'((?:[^']++|'')*+)'/gc) {
+      (my $value = $1) =~ s/''/'/g;
+      $literal->($value);
+      $escapes = 0;
+    }
     elsif ($c eq '$' && $s =~ /\G\$((?:[A-Za-z_\x80-\xff][\w\x80-\xff]*)?)\$(.*?)\$\1\$/gcs) { $literal->($2) }
     elsif ($c eq '"' && $s =~ /\G"((?:[^"]++|"")++)"/gc) { (my $name = $1) =~ s/""/"/g; $text .= quoted($name) }
     # A whole word, because $ can be a part of a name and starts no string there.
