@@ -36,6 +36,9 @@
 # OpenTofu state, and Postgres needs no superuser login over the network.
 set -euo pipefail
 
+# shellcheck source=scripts/app-name.sh
+. "$(dirname "${BASH_SOURCE[0]}")/app-name.sh"
+
 usage() { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 container=platform-db
@@ -60,15 +63,9 @@ app="${args[0]}"
 
 die() { echo "app-database: $*" >&2; exit 1; }
 
-[[ "$app" =~ ^[a-z][a-z0-9-]{0,39}$ ]] || die "APP must be lowercase letters, digits and dashes, and start with a letter."
-case "$app" in
-  *-app|*-owner|*-backup)
-    die "APP must not end in -app, -owner or -backup. The group role of $app would be ${app//-/_}, the name of a login role of the app ${app%-*}." ;;
-esac
+problem="$(app_name_problem "$app")"
+[ -z "$problem" ] || die "$problem"
 db="${app//-/_}"
-case "$db" in
-  postgres|template0|template1|pg|pg_*) die "$db is a name that Postgres reserves." ;;
-esac
 [[ "$db_limit" =~ ^[1-9][0-9]{0,3}$ ]] || die "--connection-limit must be a number from 1 to 9999."
 [[ "$container" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "--container must be a container name."
 
