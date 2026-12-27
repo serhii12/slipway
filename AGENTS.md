@@ -37,7 +37,7 @@ actionlint -ignore 'unexpected key "queue" for "concurrency" section' \
   .github/workflows/*.yml templates/*/.github/workflows/*.yml
 zizmor --offline .github/workflows/
 shellcheck scripts/*.sh tests/*.sh images/backup/*.sh infra/modules/*/tests/*.sh \
-  templates/platform/postgres/*.sh templates/service/.kamal/hooks/pre-deploy
+  tests/e2e/*.sh tests/e2e/gh templates/platform/postgres/*.sh templates/service/.kamal/hooks/pre-deploy
 hadolint images/backup/Dockerfile
 scripts/check-pins.sh
 tofu fmt -check -recursive infra
@@ -47,8 +47,14 @@ tests/plan-guard.sh
 tests/pin-slipway.sh
 tests/rollback-guard.sh
 tests/app-database.sh
+tests/deploy-image.sh
+tests/restore-drill.sh
 docker build -t slipway-backup:test images/backup && BACKUP_IMAGE=slipway-backup:test tests/backup-restore.sh
 gitleaks git --redact .
 ```
 
 `tests/backup-restore.sh` needs Docker. It starts its own shared Postgres, scratch Postgres and network, and removes them at the end.
+
+`tests/deploy-image.sh` needs Docker, yq 4, jq, curl, ruby and python3. It starts its own registry and removes it at the end.
+
+`tests/restore-drill.sh` needs Docker, yq 4, jq and openssl. It starts its own containers and removes them at the end. It takes the container name `slipway-drill-claim`, so run one at a time.

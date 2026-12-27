@@ -1,6 +1,9 @@
 # Reusable deploy: build once, smoke-test that exact image, push it, attest
 # its provenance and SBOM, verify that attestation, join the tailnet, fetch
 # secrets, kamal deploy by SHA, then prove the public URL serves that SHA.
+# A commit that already has an image with a valid attestation is not built
+# again: the run smoke-tests that image and deploys it. With attest: false
+# nothing proves who pushed an image, so every run builds from the commit.
 # Service repos call it pinned by full SHA.
 name: deploy
 
@@ -8,7 +11,10 @@ on:
   workflow_call:
     inputs:
       app:
-        description: Kamal service name. It is also the image name and the tag:ci-<app> tailnet tag.
+        description: >-
+          Kamal service name. It must equal service in config/deploy.yml, and
+          image there must be <owner>/<app> in lowercase. It is also the
+          tag:ci-<app> tailnet tag.
         type: string
         required: true
       app_dir:
@@ -48,13 +54,22 @@ on:
       attest:
         description: >-
           Attest and verify provenance and an SBOM. GitHub supports attestations in
-          private repos only on GitHub Enterprise Cloud. Set false there.
+          private repos only on GitHub Enterprise Cloud. Set false on other
+          plans. Then a run never reuses an image. It always builds.
         type: boolean
         default: true
+      sha:
+        description: >-
+          Full 40-character commit SHA to deploy. It must be on the default
+          branch. Empty means the commit that CI tested, or the commit of the run.
+        type: string
+        default: ""
       first_deploy:
         description: >-
-          Set true only for the first deploy of an app, when /version.json cannot
-          answer yet. Otherwise a deploy stops when it cannot read the live SHA.
+          Set true only for the first deploy of an app, its first deploy onto a
+          replaced server, or the deploy at the end of a restore, when
+          /version.json cannot answer. Otherwise a deploy stops when it cannot
+          read the live SHA.
         type: boolean
         default: false
 
@@ -95,24 +110,106 @@ jobs:
       APP_DIR: ${{ inputs.app_dir }}
       APP_URL: ${{ inputs.app_url }}
       APP_PORT: ${{ inputs.app_port }}
+      REGISTRY: ghcr.io
+      # actions/attest builds this from the version in the SBOM file, so it goes
+      # with the version that Syft writes below.
+      SBOM_TYPE: https://spdx.dev/Document/v2.3
       # A deploy that waits for CI runs on workflow_run, where github.sha is the
       # branch tip, not the commit that CI tested.
-      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      DEPLOY_SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
       BUNDLE_GEMFILE: ${{ github.workspace }}/.slipway/kamal/Gemfile
       BUNDLE_PATH: ${{ github.workspace }}/.slipway/gems
       BUNDLE_FROZEN: "true"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.DEPLOY_SHA }}
-          persist-credentials: false
-
+      # Before the checkout, so a sha that is a branch or a pull request ref
+      # never reaches git.
       - name: Check the inputs
         run: |
           if ! [[ "$APP" =~ ^[a-z][a-z0-9-]{0,39}$ ]]; then
             echo "::error::app must be lowercase letters, digits and dashes, and start with a letter."
             exit 1
           fi
+          # The shared Postgres roles are <db>_app, <db>_owner and <db>_backup, so
+          # these endings would give two apps the same role name.
+          if [[ "$APP" =~ -(app|owner|backup)$ ]]; then
+            echo "::error::app must not end in -app, -owner or -backup. Those endings collide with the Postgres roles of another app."
+            exit 1
+          fi
+          if ! [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::sha must be a full 40-character commit SHA."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          persist-credentials: false
+
+      # A fast fail before the build. The file is read without its ERB, because
+      # rendering that would run app code in a job that can sign images. So this
+      # cannot see what ERB adds. The deploy step asks Kamal itself, and that
+      # check decides.
+      - name: Check the service and the image in config/deploy.yml
+        run: |
+          config="$APP_DIR/config/deploy.yml"
+          if ! [ -f "$config" ]; then
+            echo "::error::$config does not exist. Set app_dir to the folder that holds config/deploy.yml."
+            exit 1
+          fi
+          ruby -ryaml -rdate - "$config" "$APP" "${GITHUB_REPOSITORY_OWNER,,}/$APP" "$REGISTRY" <<'RUBY'
+          file, app, image, registry = ARGV
+          stop = ->(why) { puts "::error::#{file} #{why}"; exit 1 }
+          # A tag alone on its line can be a loop or a condition, so the line goes.
+          # Any other tag leaves a mark, so that it cannot pass as plain text.
+          mark = "\uE000"
+          tag = /<%(?:(?!%>).)*%>/m
+          source = File.read(file, encoding: "UTF-8")
+          text = source.gsub(/^[ \t]*(?:#{tag}[ \t]*)+\r?$/, "").gsub(tag, mark)
+          begin
+            docs = YAML.parse_stream(text).children
+            stop.("must hold exactly one YAML document.") unless docs.size == 1
+            root = docs[0].root
+            stop.("must be a YAML mapping.") unless root.is_a?(Psych::Nodes::Mapping)
+            # Kamal turns the top-level keys into symbols, so :service is service.
+            name = ->(key) { key.value.sub(/\A:/, "").delete(%q("')) if key.is_a?(Psych::Nodes::Scalar) && !key.tag }
+            plain = lambda do |map, where, wanted|
+              pairs = map.children.each_slice(2).map { |key, value| [name.(key), key, value] }
+              if pairs.any? { |key, *| key.nil? || key == "<<" }
+                stop.("has a merge, an alias or a tag as a key #{where}. It could replace #{wanted.join(" or ")}. Write the keys out.")
+              end
+              wanted.to_h do |want|
+                found = pairs.select { |key, *| key == want }
+                stop.("needs exactly one #{want} key #{where}. It has #{found.size}.") unless found.size == 1
+                _, key, value = found[0]
+                last = value.is_a?(Psych::Nodes::Mapping) ? key.start_line : value.start_line
+                if text.lines[key.start_line..last].join.include?(mark)
+                  stop.("has ERB on the #{want} line #{where}. Write it as plain text.")
+                end
+                [want, value]
+              end
+            end
+            server = plain.(root, "at the top level", %w[service image registry])["registry"]
+            stop.("needs registry as a plain mapping.") unless server.is_a?(Psych::Nodes::Mapping)
+            plain.(server, "under registry", %w[server])
+            # The branches of an ERB condition can repeat a key, and Kamal sees one.
+            unless source.include?("<%")
+              docs[0].each do |node|
+                next unless node.is_a?(Psych::Nodes::Mapping)
+                keys = node.children.each_slice(2).map { |key, _| name.(key) }.compact - ["<<"]
+                twice = keys.find { |key| keys.count(key) > 1 }
+                stop.("has the key #{twice.inspect} twice in one mapping.") if twice
+              end
+            end
+            conf = YAML.safe_load(text, permitted_classes: [Symbol, Date, Time], aliases: true)
+          rescue Psych::Exception, ArgumentError => e
+            stop.("is not YAML that Slipway can read: #{e.message.inspect}")
+          end
+          top = ->(key) { conf.fetch(key) { conf[key.to_sym] } }
+          stop.("has service #{top.("service").inspect}, but the app input is #{app.inspect}. They must be equal.") unless top.("service") == app
+          stop.("has image #{top.("image").inspect}, but this workflow builds #{image.inspect}. They must be equal.") unless top.("image") == image
+          server = top.("registry")["server"]
+          stop.("has registry server #{server.inspect}, but this workflow pushes to #{registry.inspect}. They must be equal.") unless server == registry
+          RUBY
 
       # actionlint does not know these job context fields yet, so they come
       # through toJSON(job). They name the Slipway commit that runs this job.
@@ -152,15 +249,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FIRST_DEPLOY: ${{ inputs.first_deploy }}
         run: |
-          if ! body="$(curl -fsS -m 10 --retry 3 "$APP_URL/version.json")"; then
+          # Only a 200 counts, because curl -f accepts a redirect. The body goes
+          # to a file, which curl empties before a retry.
+          file="$(mktemp)"
+          if ! status="$(curl -sS -m 10 --retry 3 -o "$file" -w '%{http_code}' "$APP_URL/version.json")" || [ "$status" != 200 ]; then
             if [ "$FIRST_DEPLOY" = true ]; then
-              echo "::notice::first_deploy is true and $APP_URL/version.json does not answer. Deploying."
+              echo "::notice::first_deploy is true and $APP_URL/version.json does not answer with a 200. Deploying."
               exit 0
             fi
-            echo "::error::Cannot read $APP_URL/version.json, so this run cannot prove that $DEPLOY_SHA is not older than the live commit. Fix the app or app_url. For the first deploy of an app only, set first_deploy: true."
+            echo "::error::Cannot read $APP_URL/version.json (HTTP ${status:-000}), so this run cannot prove that $DEPLOY_SHA is not older than the live commit. Fix the app or app_url. For the first deploy of an app or onto a replaced server, or at the end of a restore only, set first_deploy: true."
             exit 1
           fi
-          live="$(jq -r '.sha // empty' <<<"$body" 2>/dev/null || true)"
+          live="$(jq -r '.sha // empty' "$file" 2>/dev/null || true)"
           if ! [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::$APP_URL/version.json has no 40-character sha, so this run cannot compare it with $DEPLOY_SHA."
             exit 1
@@ -184,52 +284,223 @@ jobs:
               ;;
           esac
 
-      - name: Build once, tagged by commit
-        if: steps.tip.outputs.skip != 'true'
-        run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${APP}:${DEPLOY_SHA}"
-          echo "IMAGE=$IMAGE" >>"$GITHUB_ENV"
-          docker build --build-arg GIT_SHA="$DEPLOY_SHA" \
-            --label org.opencontainers.image.revision="$DEPLOY_SHA" \
-            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            -t "$IMAGE" "$APP_DIR"
-
-      # Only DATABASE_URL and PORT: the image must start, run every migration
-      # on an empty database and turn ready with nothing else set.
-      - name: Smoke-test the exact image
-        if: steps.tip.outputs.skip != 'true'
-        run: |
-          docker run -d --name smoke --network host \
-            -e DATABASE_URL="postgres://postgres:smoke@localhost:5432/postgres?sslmode=disable" \
-            -e PORT="$APP_PORT" "$IMAGE"
-          for _ in $(seq 1 30); do
-            if curl -fsS "localhost:$APP_PORT/up" >/dev/null &&
-               [ "$(curl -fsS "localhost:$APP_PORT/version.json" | jq -r .sha)" = "$DEPLOY_SHA" ]; then
-              echo "Smoke test passed: /up is 200 and /version.json reports $DEPLOY_SHA"
-              exit 0
-            fi
-            sleep 2
-          done
-          docker logs smoke
-          echo "::error::The image never turned ready or never reported $DEPLOY_SHA"
-          exit 1
-
-      - name: Push the tested image
+      - name: Name the image and log in to the registry
         if: steps.tip.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
         run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-          docker push "$IMAGE"
-          digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)"
-          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::The registry gave no digest for $IMAGE"
+          IMAGE="$REGISTRY/${GITHUB_REPOSITORY_OWNER,,}/${APP}:${DEPLOY_SHA}"
+          { echo "IMAGE=$IMAGE"; echo "IMAGE_NAME=${IMAGE%:*}"; } >>"$GITHUB_ENV"
+          echo "$GH_TOKEN" | docker login "$REGISTRY" -u "$ACTOR" --password-stdin
+
+      # A rebuild would put a new digest under a tag that may be live. The
+      # Docker CLI exits 1 for a missing tag and for a broken registry alike, so
+      # this asks the registry API. Only its 404 may start a build.
+      - name: Look for an image of this commit in the registry
+        id: image
+        if: steps.tip.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          ATTEST: ${{ inputs.attest }}
+        run: |
+          # Any workflow with packages: write can push this tag. Without an
+          # attestation nothing tells its image from the one built here.
+          if [ "$ATTEST" != true ]; then
+            echo "::notice::attest is false, so an existing image cannot be verified. Building $DEPLOY_SHA from the commit."
+            exit 0
+          fi
+          registry="${IMAGE%%/*}"
+          repository="${IMAGE_NAME#*/}"
+          # The push scope is what docker push asks for. With pull alone, GHCR can
+          # answer 403 for a package that does not exist yet. Both credentials go
+          # through a file descriptor, so they never show in the process list.
+          if ! token="$(curl -fsS -m 20 --retry 3 -K <(printf 'user = "%s:%s"\n' "$ACTOR" "$GH_TOKEN") \
+            "https://$registry/token?service=$registry&scope=repository:$repository:pull,push" \
+            | jq -er '.token // .access_token')"; then
+            echo "::error::$registry gave no token for $repository, so this run cannot tell if $IMAGE exists. Re-run the job. If it fails again, check that this repo has write access in the package settings."
             exit 1
           fi
-          echo "IMAGE_NAME=${IMAGE%:*}" >>"$GITHUB_ENV"
+          echo "::add-mask::$token"
+          # A registry can answer 404 for a manifest type that Accept leaves out.
+          if ! answer="$(curl -sS -I -m 20 --retry 3 -o /dev/null \
+            -w '%{http_code} %header{docker-content-digest}' \
+            -H @<(printf 'Authorization: Bearer %s\n' "$token") \
+            -H 'Accept: application/vnd.oci.image.index.v1+json' \
+            -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+            -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
+            -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+            "https://$registry/v2/$repository/manifests/${IMAGE##*:}")"; then
+            echo "::error::$registry did not answer, so this run cannot tell if $IMAGE exists. Re-run the job."
+            exit 1
+          fi
+          read -r status digest <<<"$answer"
+          case "$status" in
+            200)
+              if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::$registry has $IMAGE but gave no digest for it."
+                exit 1
+              fi
+              echo "IMAGE_DIGEST=$digest" >>"$GITHUB_ENV"
+              echo "found=true" >>"$GITHUB_OUTPUT"
+              echo "$IMAGE exists as $digest. Verifying it before any reuse."
+              ;;
+            404)
+              echo "$registry has no image for $DEPLOY_SHA (HTTP 404). Building it."
+              ;;
+            *)
+              echo "::error::$registry answered HTTP $status for $IMAGE, so this run cannot tell if the image exists. Re-run the job. For 401 or 403, check that this repo has write access in the package settings."
+              exit 1
+              ;;
+          esac
+
+      # Before the smoke test, so an image that someone else pushed under this
+      # tag never runs here. The Slipway commit that built and signed the image
+      # can be older than the one that runs now, so --signer-digest would refuse
+      # a good image. The signer workflow, the repo and the runner still count.
+      - name: Verify the provenance of the existing image
+        if: steps.image.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_REPO: ${{ steps.slipway.outputs.repo }}
+          SIGNER_PATH: ${{ steps.slipway.outputs.path }}
+        run: |
+          if ! gh attestation verify "oci://${IMAGE_NAME}@${IMAGE_DIGEST}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$SIGNER_REPO/$SIGNER_PATH" \
+            --deny-self-hosted-runners; then
+            echo "::error::$IMAGE exists but its provenance does not verify. An earlier run may have used attest: false, or stopped between the push and the attestation. Deploy a newer commit, or have the owner delete this image version in GHCR and re-run."
+            exit 1
+          fi
+
+      # The attestation proves that this workflow built the digest for this repo,
+      # not from which commit. The build step sets the revision label from the
+      # commit it checked out, and it stops if the image says otherwise. So the
+      # label of a verified digest names its commit. The source digest of the
+      # attestation does not: it is the commit of the event, and a run with sha
+      # or on workflow_run builds another one.
+      - name: Reuse the verified image if Kamal will accept it
+        id: reuse
+        if: steps.image.outputs.found == 'true'
+        run: |
+          # By digest, so a tag that moves now changes nothing here.
+          docker pull "${IMAGE_NAME}@${IMAGE_DIGEST}"
+          labels="$(docker image inspect --format '{{json .Config.Labels}}' "${IMAGE_NAME}@${IMAGE_DIGEST}")"
+          revision="$(jq -r '."org.opencontainers.image.revision" // "" | select(. != "") | tojson' <<<"$labels")"
+          service="$(jq -r '.service // "" | select(. != "") | tojson' <<<"$labels")"
+          if [ "$revision" != "\"$DEPLOY_SHA\"" ]; then
+            echo "::error::$IMAGE names an image of commit ${revision:-none}, not of $DEPLOY_SHA. Someone moved the tag. Find out who, delete that tag in the registry and run again."
+            exit 1
+          fi
+          # Slipway built images without this label before, and Kamal refuses them.
+          if [ -z "$service" ]; then
+            echo "::notice::$IMAGE verifies, but it has no service label. Building it again."
+            exit 0
+          fi
+          if [ "$service" != "\"$APP\"" ]; then
+            echo "::error::$IMAGE is an image of the service $service, not of $APP. Someone moved the tag. Find out who, delete that tag in the registry and run again."
+            exit 1
+          fi
+          docker tag "${IMAGE_NAME}@${IMAGE_DIGEST}" "$IMAGE"
+          echo "reuse=true" >>"$GITHUB_OUTPUT"
+          echo "::notice::Reusing the verified $IMAGE_DIGEST for $DEPLOY_SHA without a build."
+
+      # The provenance is signed before the SBOM, so a run that stopped between
+      # the two left an image without one. The steps below then add it to this
+      # digest. A rebuild would put a new digest under a tag that may be live. A
+      # failure of GitHub looks the same here and only costs a second SBOM.
+      - name: Look for a verified SBOM of the reused image
+        id: sbom
+        if: steps.reuse.outputs.reuse == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_REPO: ${{ steps.slipway.outputs.repo }}
+          SIGNER_PATH: ${{ steps.slipway.outputs.path }}
+        run: |
+          if gh attestation verify "oci://${IMAGE_NAME}@${IMAGE_DIGEST}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$SIGNER_REPO/$SIGNER_PATH" \
+            --predicate-type "$SBOM_TYPE" \
+            --deny-self-hosted-runners; then
+            echo "found=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice::$IMAGE_DIGEST has no verified SBOM. This run writes and attests one before the deploy."
+          fi
+
+      - name: Build once, tagged by commit
+        if: steps.tip.outputs.skip != 'true' && steps.reuse.outputs.reuse != 'true'
+        run: |
+          # kamal build sets the service label. This build replaces it.
+          docker build --build-arg GIT_SHA="$DEPLOY_SHA" \
+            --label service="$APP" \
+            --label org.opencontainers.image.revision="$DEPLOY_SHA" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            -t "$IMAGE" "./$APP_DIR"
+          # --label wins over a LABEL in the Dockerfile. A Dockerfile can also name
+          # its own BuildKit frontend, which can do anything. A later run trusts
+          # these labels, so nothing else may be signed.
+          if ! docker image inspect --format '{{json .Config.Labels}}' "$IMAGE" \
+            | jq -e --arg sha "$DEPLOY_SHA" --arg app "$APP" \
+              '."org.opencontainers.image.revision" == $sha and .service == $app' >/dev/null; then
+            echo "::error::The built image does not carry the revision and service labels of this build. Check the syntax line of the Dockerfile."
+            exit 1
+          fi
+
+      # Only DATABASE_URL and PORT: the image must turn ready on an empty
+      # database with nothing else set. The pre-deploy hook does not run here.
+      - name: Smoke-test the exact image
+        if: steps.tip.outputs.skip != 'true'
+        run: |
+          # The container shares the host network. It must be gone before the
+          # job joins the tailnet and loads secrets.
+          trap 'docker rm -fv smoke >/dev/null 2>&1 || true' EXIT
+          docker run -d --name smoke --network host \
+            -e DATABASE_URL="postgres://postgres:smoke@localhost:5432/postgres?sslmode=disable" \
+            -e PORT="$APP_PORT" "$IMAGE"
+          # curl -f accepts a redirect, so compare the status itself. curl prints it
+          # even when the transfer fails after the headers, so its exit code
+          # counts too.
+          version() {
+            local out
+            out="$(curl -sS -m 5 -w '\n%{http_code}' "localhost:$APP_PORT/version.json")" || return 1
+            [ "${out##*$'\n'}" = 200 ] && jq -r .sha <<<"${out%$'\n'*}"
+          }
+          for _ in $(seq 1 30); do
+            if up="$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "localhost:$APP_PORT/up")" && [ "$up" = 200 ] \
+              && sha="$(version)" && [ "$sha" = "$DEPLOY_SHA" ]; then
+              if ! docker rm -fv smoke >/dev/null; then
+                echo "::error::The smoke test passed, but its container cannot be removed. This job must not load secrets next to it."
+                exit 1
+              fi
+              echo "Smoke test passed: /up is 200 and /version.json reports $DEPLOY_SHA"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs smoke || true
+          echo "::error::The image never turned ready or never reported $DEPLOY_SHA"
+          exit 1
+
+      - name: Push the tested image
+        if: steps.tip.outputs.skip != 'true' && steps.reuse.outputs.reuse != 'true'
+        run: |
+          docker push "$IMAGE"
+          # The tag can move between the push and a read, so the digest is the
+          # one of the local image. The registry must then agree with it.
+          digest="$(docker image inspect --format '{{json .RepoDigests}}' "$IMAGE" \
+            | jq -r --arg name "${IMAGE%:*}@" '[(. // [])[] | select(startswith($name))][0] // "" | ltrimstr($name)')"
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The local image has no digest for $IMAGE"
+            exit 1
+          fi
+          remote="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)"
+          if [ "$remote" != "$digest" ]; then
+            echo "::error::$IMAGE names $remote in the registry, not the pushed $digest"
+            exit 1
+          fi
           echo "IMAGE_DIGEST=$digest" >>"$GITHUB_ENV"
-          echo "Pushed ${IMAGE%:*}@$digest"
+          echo "Pushed ${IMAGE_NAME}@$digest"
 
       - name: Warn that provenance is off
         if: steps.tip.outputs.skip != 'true' && !inputs.attest
@@ -238,8 +509,8 @@ jobs:
       # Syft directly, with a checksum, is the same tool that anchore/sbom-action
       # downloads, without that action's artifact and release uploads. A new
       # release moves in only after the 7-day cooldown that Dependabot uses.
-      - name: Write the SBOM of the pushed digest
-        if: steps.tip.outputs.skip != 'true' && inputs.attest
+      - name: Write the SBOM of the exact digest
+        if: steps.tip.outputs.skip != 'true' && steps.sbom.outputs.found != 'true' && inputs.attest
         env:
           SYFT_VERSION: "1.57.2"
           SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
@@ -249,17 +520,17 @@ jobs:
             "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
           echo "$SYFT_SHA256  $dir/syft.tgz" | sha256sum -c -
           tar -xzf "$dir/syft.tgz" -C "$dir" syft
-          "$dir/syft" scan "registry:${IMAGE_NAME}@${IMAGE_DIGEST}" -q -o "spdx-json=$RUNNER_TEMP/sbom.spdx.json"
+          "$dir/syft" scan "registry:${IMAGE_NAME}@${IMAGE_DIGEST}" -q -o "spdx-json@2.3=$RUNNER_TEMP/sbom.spdx.json"
 
       - name: Attest build provenance
-        if: steps.tip.outputs.skip != 'true' && inputs.attest
+        if: steps.tip.outputs.skip != 'true' && steps.reuse.outputs.reuse != 'true' && inputs.attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE_NAME }}
           subject-digest: ${{ env.IMAGE_DIGEST }}
 
       - name: Attest the SBOM
-        if: steps.tip.outputs.skip != 'true' && inputs.attest
+        if: steps.tip.outputs.skip != 'true' && steps.sbom.outputs.found != 'true' && inputs.attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE_NAME }}
@@ -267,9 +538,9 @@ jobs:
           sbom-path: ${{ runner.temp }}/sbom.spdx.json
 
       # A reusable workflow signs as itself, so the check pins the Slipway
-      # workflow file and commit.
+      # workflow file and commit. This run signed the image, so the commit must match.
       - name: Verify the provenance of the exact digest
-        if: steps.tip.outputs.skip != 'true' && inputs.attest
+        if: steps.tip.outputs.skip != 'true' && steps.reuse.outputs.reuse != 'true' && inputs.attest
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNER_REPO: ${{ steps.slipway.outputs.repo }}
@@ -280,6 +551,21 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "$SIGNER_REPO/$SIGNER_PATH" \
             --signer-digest "$SIGNER_SHA" \
+            --deny-self-hosted-runners
+
+      - name: Verify the SBOM of the exact digest
+        if: steps.tip.outputs.skip != 'true' && steps.sbom.outputs.found != 'true' && inputs.attest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_REPO: ${{ steps.slipway.outputs.repo }}
+          SIGNER_PATH: ${{ steps.slipway.outputs.path }}
+          SIGNER_SHA: ${{ steps.slipway.outputs.sha }}
+        run: |
+          gh attestation verify "oci://${IMAGE_NAME}@${IMAGE_DIGEST}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$SIGNER_REPO/$SIGNER_PATH" \
+            --signer-digest "$SIGNER_SHA" \
+            --predicate-type "$SBOM_TYPE" \
             --deny-self-hosted-runners
 
       # Checked out after the build, so the app's build context never holds it.
@@ -338,6 +624,18 @@ jobs:
           # Valid only while this job runs. A later pull (an accessory reboot) needs a fresh token.
           KAMAL_REGISTRY_PASSWORD: ${{ github.token }}
         run: |
+          # Only Kamal knows what it will deploy, after ERB, merges and defaults.
+          # Its config can hold clear values of the app, so the log gets two
+          # fields. The pre-deploy hook asks Kamal in the same way.
+          config="$(bundle exec kamal config --version="$DEPLOY_SHA")"
+          resolved="$(ruby -ryaml -rdate -e '
+            c = YAML.safe_load(STDIN.read, permitted_classes: [Symbol, Date, Time], aliases: true)
+            puts c.values_at(:service_with_version, :absolute_image).join(" from ")
+          ' <<<"$config")"
+          if [ "$resolved" != "$APP-$DEPLOY_SHA from $IMAGE" ]; then
+            echo "::error::Kamal would deploy ${resolved//$'\n'/ }, but this run tested $APP-$DEPLOY_SHA from $IMAGE. Check service, image and registry.server in config/deploy.yml."
+            exit 1
+          fi
           # Kamal pulls by tag. Stop if the tag no longer names the digest
           # that was tested and verified.
           live="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)"
@@ -360,9 +658,20 @@ jobs:
       - name: Prove the SHA is live on the public URL
         if: steps.tip.outputs.skip != 'true'
         run: |
-          for _ in $(seq 1 60); do
-            LIVE="$(curl -fsS "$APP_URL/version.json" | jq -r .sha || true)"
-            if [ "$LIVE" = "$DEPLOY_SHA" ] && curl -fsS "$APP_URL/up" >/dev/null; then
+          # curl -f accepts a redirect, so compare the status itself. curl prints
+          # the status even when the transfer fails after the headers, so its
+          # exit code counts too. A deadline, not a count, keeps this at five
+          # minutes when every request hangs: a round takes 25 seconds at most.
+          version() {
+            local out
+            out="$(curl -sS -m 10 -w '\n%{http_code}' "$APP_URL/version.json")" || return 1
+            [ "${out##*$'\n'}" = 200 ] && jq -r .sha <<<"${out%$'\n'*}"
+          }
+          SECONDS=0
+          while [ "$SECONDS" -lt 275 ]; do
+            LIVE="$(version)" || LIVE=""
+            if [ "$LIVE" = "$DEPLOY_SHA" ] \
+              && UP="$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$APP_URL/up")" && [ "$UP" = 200 ]; then
               echo "Live: $DEPLOY_SHA"
               exit 0
             fi

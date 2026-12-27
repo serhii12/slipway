@@ -46,6 +46,14 @@ on:
         description: Same Postgres major as the app database.
         type: string
         default: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+      scratch_memory:
+        description: Memory cap of the scratch Postgres, for example 512m or 1g.
+        type: string
+        default: 512m
+      scratch_cpus:
+        description: CPU cap of the scratch Postgres, for example 1 or 0.5.
+        type: string
+        default: "1"
 
 permissions: {}
 
@@ -56,7 +64,8 @@ defaults:
 jobs:
   drill:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Up to 20 minutes of this can go to the wait for another app's drill.
+    timeout-minutes: 50
     concurrency:
       group: slipway-drill-${{ inputs.app }}-${{ inputs.environment }}
       cancel-in-progress: false
@@ -68,11 +77,31 @@ jobs:
       APP: ${{ inputs.app }}
       HOST: ${{ inputs.host }}
       SSH_USER: ${{ inputs.ssh_user }}
+      SCRATCH_MEMORY: ${{ inputs.scratch_memory }}
+      SCRATCH_CPUS: ${{ inputs.scratch_cpus }}
+      # The concurrency group above runs one job of this owner at a time. So
+      # anything on the server with this label from another run is left over.
+      OWNER: ${{ github.repository }}/${{ inputs.app }}/${{ inputs.environment }}
     steps:
       - name: Check the inputs
         run: |
           if ! [[ "$APP" =~ ^[a-z][a-z0-9-]{0,39}$ && "$HOST" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ && "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
             echo "::error::app, host or ssh_user has a character that a name cannot have."
+            exit 1
+          fi
+          # The shared Postgres roles are <db>_app, <db>_owner and <db>_backup, so
+          # these endings would give two apps the same role name.
+          if [[ "$APP" =~ -(app|owner|backup)$ ]]; then
+            echo "::error::app must not end in -app, -owner or -backup. Those endings collide with the Postgres roles of another app."
+            exit 1
+          fi
+          # Docker reads 0 as no limit, so 0 is refused too.
+          if ! [[ "$SCRATCH_MEMORY" =~ ^[1-9][0-9]*[mg]$ ]]; then
+            echo "::error::scratch_memory must be a whole number with m or g, for example 512m."
+            exit 1
+          fi
+          if ! [[ "$SCRATCH_CPUS" =~ ^([1-9][0-9]*(\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)$ ]]; then
+            echo "::error::scratch_cpus must be a number above 0, for example 1 or 0.5."
             exit 1
           fi
 
@@ -99,6 +128,42 @@ jobs:
           secret-path: ${{ inputs.secret_path }}
           secret-name: AGE_IDENTITY
 
+      # A step of its own, because the drill and the step after a cancel need it.
+      - name: Write the cleanup that two steps share
+        run: |
+          # Before the file, because the step after a cancel takes the file as a
+          # sign that it can reach the server.
+          install -m 0700 -d ~/.ssh
+          # The tailnet already authenticates the peer, so trusting the
+          # first host key seen over it is safe.
+          ssh-keyscan -T 15 "$HOST" >>~/.ssh/known_hosts
+          cat >"$RUNNER_TEMP/drill-cleanup.sh" <<'SH'
+          # remove LABEL: every container and network with that label, and no other.
+          # Only an empty list counts as done. --rm can delete a container at the same
+          # moment, so one failed docker rm proves nothing. docker ps lists the newest
+          # first, so the claim goes last.
+          remove() {
+            local ids="" nets="" net try
+            for try in 1 2 3; do
+              [ "$try" = 1 ] || sleep 2
+              ids="$(docker ps -aq --filter "label=$1")" || continue
+              nets="$(docker network ls -q --filter "label=$1")" || continue
+              [ -n "$ids$nets" ] || return 0
+              [ -z "$ids" ] || xargs docker rm -fv <<<"$ids" >/dev/null || true
+              for net in $nets; do
+                docker network disconnect -f "$net" "$APP-backup" >/dev/null 2>&1 || true
+                docker network rm "$net" >/dev/null || true
+              done
+            done
+            if ids="$(docker ps -aq --filter "label=$1")" && nets="$(docker network ls -q --filter "label=$1")" \
+              && [ -z "$ids$nets" ]; then
+              return 0
+            fi
+            echo "::error::Cannot remove everything with the label $1 on $HOST. The scratch Postgres holds a copy of production. The next drill tries again. Left, if the list could be read: ${ids//$'\n'/ } ${nets//$'\n'/ }"
+            return 1
+          }
+          SH
+
       # Docker runs on the server over SSH. The identity travels on stdin
       # into the backup container and never touches the server's disk.
       - name: Restore the newest dump into a scratch database
@@ -106,43 +171,100 @@ jobs:
           SCRATCH_IMAGE: ${{ inputs.scratch_image }}
           MAX_DUMP_AGE_HOURS: ${{ inputs.max_dump_age_hours }}
         run: |
-          install -m 0700 -d ~/.ssh
-          # The tailnet already authenticates the peer, so trusting the
-          # first host key seen over it is safe.
-          ssh-keyscan -T 15 "$HOST" >>~/.ssh/known_hosts
           export DOCKER_HOST="ssh://$SSH_USER@$HOST"
-
-          # A runner that died mid-drill left these behind.
-          docker ps -aq --filter "label=slipway.drill=$APP" | xargs -r docker rm -f >/dev/null
-          for net in $(docker network ls -q --filter "label=slipway.drill=$APP"); do
-            docker network disconnect -f "$net" "$APP-backup" >/dev/null 2>&1 || true
-            docker network rm "$net" >/dev/null
-          done
 
           # The restored copy is production data. Only the backup container
           # joins its network, which has no route out, and the password is new.
           SCRATCH="drill-$APP-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           password="$(openssl rand -hex 24)"
           echo "::add-mask::$password"
-          cleanup() {
-            docker rm -f "$SCRATCH" >/dev/null 2>&1 || true
-            docker network disconnect -f "$SCRATCH" "$APP-backup" >/dev/null 2>&1 || true
-            docker network rm "$SCRATCH" >/dev/null 2>&1 || true
+
+          # shellcheck source=/dev/null
+          . "$RUNNER_TEMP/drill-cleanup.sh"
+          remove "slipway.drill.owner=$OWNER"
+          # A drill that failed keeps its own exit status. A drill that passed must
+          # not hide a copy of production that is still on the server.
+          finish() {
+            local status=$?
+            remove "slipway.drill.run=$SCRATCH" || [ "$status" -ne 0 ] || status=1
+            exit "$status"
           }
-          trap cleanup EXIT
-          docker network create --internal --label "slipway.drill=$APP" "$SCRATCH" >/dev/null
+          trap finish EXIT
+          labels=(--label "slipway.drill.owner=$OWNER" --label "slipway.drill.run=$SCRATCH")
+
+          # Each app drills from its own repo, and a concurrency group ends at
+          # the repo. So the server holds the lock: Docker gives a container name
+          # to one caller only. If the runner dies, sleep ends after an hour and
+          # --rm frees the name. That is longer than this job can run. The label
+          # slipway.drill makes a drill from before this lock wait too, and no app
+          # can have the name _claim.
+          CLAIM=slipway-drill-claim
+          deadline=$((SECONDS + 1200))
+          stuck="" since=0
+          while ! error="$(docker run -d --rm --name "$CLAIM" --label slipway.drill=_claim "${labels[@]}" \
+            --network none --memory 16m --entrypoint sleep "$SCRATCH_IMAGE" 3600 2>&1 >/dev/null)"; do
+            if [[ "$error" != *"is already in use"* ]]; then
+              echo "::error::Cannot claim the drill lock on $HOST: ${error//$'\n'/ }"
+              exit 1
+            fi
+            holder="$(docker ps -a --filter "name=^/?$CLAIM\$" --format '{{.ID}} {{.State}} {{.Label "slipway.drill.run"}}')"
+            read -r id state run <<<"$holder" || true
+            # A runner can die between the create and the start. Such a claim never
+            # ends by itself. By ID, so this cannot remove the claim that follows.
+            if [ -n "$id" ] && [ "$state" != running ]; then
+              if [ "$stuck" != "$id" ]; then
+                stuck="$id" since="$SECONDS"
+              elif [ $((SECONDS - since)) -ge 120 ]; then
+                echo "Removing the claim of $run, which never started."
+                docker rm -f "$id" >/dev/null || true
+                continue
+              fi
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::Another drill still runs on $HOST after 20 minutes: ${run:-unknown}. Run this drill again later."
+              exit 1
+            fi
+            echo "Waiting for another drill on $HOST: ${run:-unknown}"
+            sleep 15
+          done
+
+          # A drill from before this lock, or one whose runner died, can still have
+          # its scratch Postgres up. timeout stops it after 45 minutes.
+          while true; do
+            running="$(docker ps --filter label=slipway.drill --format '{{.Names}}')"
+            others="$(grep -vx "$CLAIM" <<<"$running" || true)"
+            [ -n "$others" ] || break
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::Another scratch Postgres still runs on $HOST after 20 minutes: ${others//$'\n'/, }. Run this drill again later."
+              exit 1
+            fi
+            echo "Waiting for another scratch Postgres on $HOST: ${others//$'\n'/, }"
+            sleep 15
+          done
+
+          docker network create --internal --label "slipway.drill=$APP" "${labels[@]}" "$SCRATCH" >/dev/null
           # If the runner dies before cleanup, timeout stops Postgres (SIGINT is
           # its fast shutdown) and --rm deletes the container and its volume.
-          # pg_restore --single-transaction holds a lock on every table and index
-          # until it commits. A dump of 3,000 tables ran out of the default lock table.
-          docker run -d --rm --name "$SCRATCH" --network "$SCRATCH" --label "slipway.drill=$APP" \
+          docker run -d --rm --name "$SCRATCH" --network "$SCRATCH" --label "slipway.drill=$APP" "${labels[@]}" \
+            --memory "$SCRATCH_MEMORY" --cpus "$SCRATCH_CPUS" \
             -e POSTGRES_PASSWORD="$password" --entrypoint timeout \
-            "$SCRATCH_IMAGE" -s INT -k 60 2700 docker-entrypoint.sh postgres \
-            -c max_locks_per_transaction=1024 >/dev/null
+            "$SCRATCH_IMAGE" -s INT -k 60 2700 docker-entrypoint.sh postgres >/dev/null
           docker network connect "$SCRATCH" "$APP-backup"
           printf '%s\n' "$AGE_IDENTITY" \
             | docker exec -i -e SCRATCH="$SCRATCH" -e PGPASSWORD="$password" \
                 -e MAX_DUMP_AGE_HOURS="$MAX_DUMP_AGE_HOURS" "$APP-backup" /drill.sh
+
+      # GitHub kills a cancelled step after a few seconds, which can cut its own
+      # cleanup short. Without this, the other apps would wait for the claim.
+      - name: Remove what a cancelled drill left
+        if: cancelled()
+        run: |
+          # Without this file, the drill never started.
+          [ -f "$RUNNER_TEMP/drill-cleanup.sh" ] || exit 0
+          export DOCKER_HOST="ssh://$SSH_USER@$HOST"
+          # shellcheck source=/dev/null
+          . "$RUNNER_TEMP/drill-cleanup.sh"
+          remove "slipway.drill.owner=$OWNER"
 
       - name: Remove the secrets from the job env
         if: always()

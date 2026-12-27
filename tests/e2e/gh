@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Stand-in for `gh api repos/X/compare/A...B --jq .status`, from local git.
+r="${2##*/compare/}"; a="${r%...*}"; b="${r#*...}"
+if [ "$(git rev-parse "$a")" = "$(git rev-parse "$b")" ]; then echo identical
+elif git merge-base --is-ancestor "$a" "$b"; then echo ahead
+elif git merge-base --is-ancestor "$b" "$a"; then echo behind
+else echo diverged; fi

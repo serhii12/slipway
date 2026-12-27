@@ -58,13 +58,15 @@ The auth key sits in `user_data`, in server metadata and in OpenTofu state. That
 
 ## Every release is one image with one name
 
-The deploy workflow builds the image once and tags it with the full commit SHA. It runs that exact image against an empty Postgres, with only `DATABASE_URL` and `PORT` set. The app must run every migration, answer 200 on `/up` and report the SHA on `/version.json`. Then the workflow pushes the image. Nothing rebuilds it later. Release engineering at Google argues for the same property: each release is a known, reproducible artifact [10].
+The deploy workflow builds the image once and tags it with the full commit SHA. It runs that exact image against an empty Postgres, with only `DATABASE_URL` and `PORT` set. The image must answer 200 on `/up` and report the SHA on `/version.json`. Then the workflow pushes the image. Release engineering at Google argues for the same property: each release is a known, reproducible artifact [10].
+
+With `attest: true`, a later run of the same commit reuses the image. The workflow asks the registry API for the tag. A 200 means that the image exists. A 404 starts a build. Any other answer stops the run, because a wrong guess could put a new digest under a live tag. The provenance of an existing image must verify before the image runs, or the run stops. Then the run reads the labels of that exact digest. The label `org.opencontainers.image.revision` must be the commit, and `service` must be the app. Another commit or another app means that someone moved the tag, so the run stops and neither runs nor replaces the image. Kamal refuses an image without a `service` label, so the run builds such an image again. With `attest: false`, nothing proves who pushed an image, so every run builds the commit again and the tag gets a new digest.
 
 Every third-party action is pinned to a full commit SHA. In March 2025, attackers moved the tags of `tj-actions/changed-files`, and repos that used tags leaked CI secrets (CVE-2025-30066) [11]. GitHub recommends full-length SHA pins [12]. Dependabot moves the pins forward on purpose, after a cooldown.
 
 ## Every image has a signed provenance and an SBOM
 
-After the push, the deploy workflow reads the image digest from the registry. Syft writes an SPDX SBOM of that digest. Then `actions/attest` signs two attestations for the digest: SLSA build provenance and the SBOM [42]. Before `kamal deploy`, `gh attestation verify` checks the provenance of the same digest. A failed check stops the deploy.
+After the push, the deploy workflow reads the digest of the local image. The registry must name the same digest for the tag. Syft writes an SPDX SBOM of that digest. Then `actions/attest` signs two attestations for the digest: SLSA build provenance and the SBOM [42]. Before `kamal deploy`, `gh attestation verify` checks the provenance and the SBOM of the same digest. A failed check stops the deploy. A run that stopped between the two attestations left an image without an SBOM. The next run of that commit then writes and attests one for the same digest. It does not build again, because the tag may be live.
 
 Slipway uses GitHub artifact attestations, not cosign keyless. Both sign with a short-lived Sigstore certificate from the OIDC token of the job. GitHub attestations need fewer parts.
 
@@ -73,9 +75,9 @@ Slipway uses GitHub artifact attestations, not cosign keyless. Both sign with a 
 - GitHub stores the attestations, so nothing extra goes to the registry.
 - In a private repo, GitHub signs with its own Sigstore instance, which has no public transparency log [43]. Cosign keyless sends each signing event to the public Rekor log [44]. That would publish the names of private repos.
 
-GitHub Free, Pro and Team support attestations in public repos only. A private repo needs GitHub Enterprise Cloud [45]. A private service repo on a different plan must set `attest: false`. Then the deploy shows a warning and runs without provenance.
+GitHub Free, Pro and Team support attestations in public repos only. A private repo needs GitHub Enterprise Cloud [45]. A private service repo on a different plan must set `attest: false`. Then the deploy shows a warning, runs without provenance and never reuses an image.
 
-A reusable workflow signs as itself, not as the caller. `gh` then requires a check of the signer workflow [46]. The verify step reads the Slipway repo, workflow file and commit from `job.workflow_repository`, `job.workflow_file_path` and `job.workflow_sha` [47]. It passes them as `--signer-workflow` and `--signer-digest`. It also refuses attestations from self-hosted runners. GitHub rates attestations alone at SLSA Build Level 2. A reusable workflow gives the build isolation that Level 3 asks for [43].
+A reusable workflow signs as itself, not as the caller. `gh` then requires a check of the signer workflow [46]. The verify step reads the Slipway repo, workflow file and commit from `job.workflow_repository`, `job.workflow_file_path` and `job.workflow_sha` [47]. It passes them as `--signer-workflow` and `--signer-digest`. The check of a reused image leaves out `--signer-digest`, because an older Slipway commit can have signed it. It also refuses attestations from self-hosted runners. GitHub rates attestations alone at SLSA Build Level 2. A reusable workflow gives the build isolation that Level 3 asks for [43].
 
 Kamal pulls by tag, not by digest. Just before `kamal deploy`, the workflow reads the tag again. It stops if the tag names a different digest. Deploys and rollbacks of one app share one concurrency group in every environment, so two Slipway runs never push the same tag at once. A push from another workflow, after that check and before the pull on the server, can still change the image. Only a token with `packages: write` on the app repo can do that push.
 
@@ -83,7 +85,7 @@ Syft is pinned by version and SHA-256, the same as the CI linters. It is the too
 
 These limits apply.
 
-- A deploy that waits for CI runs on `workflow_run`. For that event, GitHub sets the commit of the run to the last commit on the default branch [48]. The provenance names that commit. The image is built from the commit that CI tested, which the image label `org.opencontainers.image.revision` records. The two commits differ only when a newer commit arrived before the deploy started. Thus the verify step does not check the source commit.
+- A deploy that waits for CI runs on `workflow_run`. For that event, GitHub sets the commit of the run to the last commit on the default branch [48]. The provenance names that commit. The image is built from the commit that CI tested, which the image label `org.opencontainers.image.revision` records. The two commits differ only when a newer commit arrived before the deploy started. Thus the verify step does not check the source commit. A reuse checks the label instead. The attestation proves that this workflow built the digest. The build sets the label from the commit that it checked out, `--label` wins over the Dockerfile, and the run stops before the push when the built image says otherwise.
 - The rollback workflow does not verify. It starts an image that is already on the server.
 - `backup-image.yml` attests the backup image in the same way. `scripts/pin-slipway.sh` verifies its provenance, signer workflow and source commit when `gh` is installed.
 
@@ -202,7 +204,7 @@ actionlint 1.7.12 does not know the `queue` key yet. CI ignores that one message
 
 kamal-proxy calls `GET /up` on the new container once per second and moves traffic only after a 200 [17]. If `/up` never turns 200 before `deploy_timeout`, the deploy fails and traffic stays on the old container [18].
 
-So `/up` is a readiness check. It returns 200 only after the schema is current and the database answers. In production, `.kamal/hooks/pre-deploy` runs the migrations as `<db>_owner` in a container of its own, before the new app container starts [74]. The app container holds only the `<db>_app` URL. The smoke test in CI gives the image one superuser URL to an empty database. So the image must also migrate at start when it has only that URL. It checks no cache and no third-party API. A readiness check that depends on a shared service can pull every instance out of routing at once [19].
+So `/up` is a readiness check. It returns 200 only after the schema is current and the database answers. In production, `.kamal/hooks/pre-deploy` runs the migrations as `<db>_owner` in a container of its own, before the new app container starts [74]. The app container holds only the `<db>_app` URL. That role has no DDL rights, so the app must not migrate at start on the server. The smoke test in CI runs no hook and gives the image one superuser URL to an empty database. An image whose `/up` needs the schema may apply pending migrations at start there. When nothing is pending, its start must run no DDL. `/up` checks no cache and no third-party API. A readiness check that depends on a shared service can pull every instance out of routing at once [19].
 
 Kamal 2.13.0 requires kamal-proxy 0.10.5 and refuses accessory ports without a bind address [20]. Slipway publishes no accessory port. Run `kamal proxy reboot` once per server after the upgrade.
 
@@ -210,13 +212,13 @@ Automatic Let's Encrypt in Kamal works for one server only [17]. Slipway serves 
 
 ## A deploy is done when the public URL shows the new SHA
 
-Kamal's exit code proves that the server took the container. Visitors reach the app through Cloudflare, DNS and TLS, which Kamal never checks. The last step polls the public `/version.json` until it reports the new SHA, for up to five minutes.
+Kamal's exit code proves that the server took the container. Visitors reach the app through Cloudflare, DNS and TLS, which Kamal never checks. The last step polls the public `/version.json` until it reports the new SHA, for up to five minutes. Both `/version.json` and `/up` must answer 200, because `curl -f` also accepts a redirect.
 
-Before the build, the deploy checks that its commit is on the default branch. A tag or a fork branch with the same name cannot slip in through `workflow_run`. Then it reads the live SHA from the same URL. If production runs a newer commit, the deploy skips. If the live SHA cannot be read, the deploy stops. A guess there could put an older commit over a newer one. Only the first deploy of an app, with `first_deploy: true`, goes on without a live SHA.
+Before the build, the deploy checks that its commit is on the default branch. A tag or a fork branch with the same name cannot slip in through `workflow_run`. Then it reads the live SHA from the same URL. If production runs a newer commit, the deploy skips. If the live SHA cannot be read, the deploy stops. A guess there could put an older commit over a newer one. Only the first deploy of an app, its first deploy onto a replaced server, or the deploy at the end of a restore goes on without a live SHA. It needs `first_deploy: true`.
 
 ## Many apps share one server
 
-Each app has its own Kamal `service` name and its own `proxy.host`. Accessories get the name `<service>-<accessory>` on the `kamal` network [22]. Each app keeps its own backup accessory, `<app>-backup`. The database and the collector are shared, as the next section tells.
+Each app has its own Kamal `service` name and its own `proxy.host`. The `app` input of the deploy must equal `service`, because Kamal compares the image label with it. `image` must be `<owner>/<app>` on `ghcr.io`, because Kamal deploys the image that its config names, not the one that the workflow built. The workflow checks both twice. Before the build it reads the YAML without running its ERB, and refuses what ERB, a merge or a second key could change. Right before the deploy it asks `kamal config`, which sees what Kamal will use. That check decides. The pre-deploy hook takes the image of the migration from `kamal config` too. Accessories get the name `<service>-<accessory>` on the `kamal` network [22]. Each app keeps its own backup accessory, `<app>-backup`. The database and the collector are shared, as the next section tells.
 
 ## One Postgres per server
 
@@ -319,10 +321,16 @@ A rollback restores code only. `kamal rollback` starts an older image that is st
 
 1. It refuses when the migrations folder is empty or missing. A wrong path gives an empty diff, and an empty diff looks safe.
 2. It reads every commit between the target and HEAD, not only the two ends. A contract that ran and was then squashed away still counts. Renames count as a delete and an add.
-3. It looks for destructive statements in every added, changed or removed migration, with or without a marker. It matches `DROP`, `RENAME`, `TRUNCATE`, a column type change, and the same helpers of Rails and Alembic. Case is ignored, and a statement may span lines.
+3. It looks for destructive statements in every added, changed or removed migration, with or without a marker. It matches `DROP`, `RENAME`, `TRUNCATE`, a column type change, and the same helpers of Rails and Alembic. It also matches a new rule that can reject what the old code writes, such as `SET NOT NULL`, a constraint, a unique index, or a `CHECK`, `REFERENCES` or `UNIQUE` on a new column. `scripts/rollback-rules.pl` finds those, on tables that already exist only. The old code does not know a table that the same migration creates. If the file changes the search path, no table counts as new. A down section with a `DROP` still refuses. Case is ignored, and a statement may span lines.
 4. It reads the live schema version from the database through the backup container, as the read-only role `<db>_backup` on the shared Postgres. The live commit cannot prove the schema: a failed deploy can migrate the database and still leave the old container live.
 5. A risky migration whose number is above the live version never ran, so it does not block. One at or below the live version blocks, and nothing overrides that.
 6. When the guard cannot tell, it refuses and says why. An operator who checked by hand can set `confirm_unapplied_migrations`.
+
+The guard is a best-effort reader of common migration forms, not a SQL parser. It can miss a rule and it can refuse a harmless file. The owner decides. These are its known limits.
+
+- It does not read SQL that a `DO` block or a function builds from parts, for example `format` with the table and the rule as arguments.
+- It does not see a column of a domain type that carries a rule, for example `CREATE DOMAIN nonempty AS text NOT NULL`, then `ADD c nonempty`.
+- It allows a foreign key from a new table, because most new tables have one. Such a key can block a delete of the parent row or a change of the referenced key, depending on its actions. `ON DELETE CASCADE` deletes the child rows instead. Then roll forward, or drop the constraint by hand.
 
 The number of a migration is the leading number of its file or folder name. golang-migrate, goose, Rails, dbmate, sqlx and Prisma use such names. A tool with random IDs, such as Alembic, always needs the confirmation.
 
@@ -332,7 +340,7 @@ In January 2017, GitLab lost production data, and then found that its backups ha
 
 1. The backup image is built from the same Postgres image as the database. It logs in as the app's `<db>_backup` role, which can only read, and only in the app's own database.
 2. Each run pings Healthchecks.io at start and at success. A missed ping raises an alert, even when mail is broken [27].
-3. A monthly drill restores the newest dump into a throwaway Postgres with `pg_restore --single-transaction` [28] and compares it with the receipt taken at backup time. The throwaway Postgres is never `platform-db`, so a drill cannot touch the live data of any app. A single-transaction restore holds a lock on every table and index until it commits. In our test, a restore of 3,000 tables ran out of the default lock table, and one of 1,500 did not. So the drill runs with `max_locks_per_transaction=1024`.
+3. A monthly drill restores the newest dump into a throwaway Postgres with `pg_restore --exit-on-error` [28] and compares it with the receipt taken at backup time. The throwaway Postgres is never `platform-db`, so a drill cannot touch the live data of any app. The drill and the restore runbook use the same flag, and neither uses `--single-transaction`. A single-transaction restore holds a lock on every table and index until it commits. In our test at the default lock table size, it restored none of 3,000 tables, and `--exit-on-error` restored all of them. Both restore into a new database, so a restore that stops leaves nothing to clean up but that database.
 
 Dumps are encrypted with age to a public key [29]. The private key lives in Infisical and reaches the drill on stdin only. R2 has no object versioning [30], so a bucket lock blocks delete and overwrite. The lock lasts at least 35 days, so every dump outlives the next monthly drill. A lock wins over lifecycle rules, so the 42-day expiry never removes a locked dump [31].
 
@@ -353,7 +361,9 @@ A key holder can still upload a well-formed dump with a current name. The drill 
 
 The restored database is a full copy of production. The drill starts it on a new Docker network with `--internal`, which has no route to any other network [67]. Only the app's backup container joins it. The Postgres password is new for each run, and the job masks it.
 
-If the runner dies, nothing runs the cleanup. So Postgres runs under `timeout`, which stops it after 45 minutes, and `--rm` then deletes the container and its volume. The next drill removes any network or container that a dead run left.
+If the runner dies, nothing runs the cleanup. So Postgres runs under `timeout`, which stops it after 45 minutes, and `--rm` then deletes the container and its volume. The next drill of the same repo, app and environment removes any network or container that a dead run left. A concurrency group runs one such job at a time, so a leftover with that label belongs to no live run. A drill that restored but could not clean up fails, because a copy of production is still on the server. No drill removes the objects of another app or environment.
+
+The scratch Postgres shares the server with the live apps. So it has a cap of 512 MB of memory and 1 CPU by default. The inputs `scratch_memory` and `scratch_cpus` change the caps. The app counts in [How many apps fit on one server](#how-many-apps-fit-on-one-server) leave no room for it on CPX32 and CPX42, so run one app less there or lower the cap. Only one drill runs on a server at a time. Each drill first starts a small container with the fixed name `slipway-drill-claim`. Docker gives a name to one container only, so this is a lock across repos. A drill waits up to 20 minutes for it, then it fails. The claim ends by itself after an hour, longer than a drill job can run, so a dead runner blocks the others for an hour at most.
 
 The image marks itself unhealthy when no backup succeeded for 26 hours. `kamal accessory details` shows that. Healthchecks.io stays the alarm.
 

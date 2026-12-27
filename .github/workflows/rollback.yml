@@ -233,9 +233,14 @@ jobs:
           # the status even when the transfer fails after the headers, so its
           # exit code counts too. A deadline, not a count, keeps this at five
           # minutes when every request hangs: a round takes 25 seconds at most.
+          version() {
+            local out
+            out="$(curl -sS -m 10 -w '\n%{http_code}' "$APP_URL/version.json")" || return 1
+            [ "${out##*$'\n'}" = 200 ] && jq -r .sha <<<"${out%$'\n'*}"
+          }
           SECONDS=0
           while [ "$SECONDS" -lt 275 ]; do
-            LIVE="$(curl -fsS -m 10 "$APP_URL/version.json" | jq -r .sha)" || LIVE=""
+            LIVE="$(version)" || LIVE=""
             if [ "$LIVE" = "$TARGET" ] \
               && UP="$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$APP_URL/up")" && [ "$UP" = 200 ]; then
               echo "Live after rollback: $TARGET"

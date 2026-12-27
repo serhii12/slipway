@@ -1,30 +1,51 @@
-# Deploys after the ci workflow passes on the default branch.
+# Deploys after the ci workflow passes on the default branch. This template
+# ships no ci. The repo needs its own workflow with the name ci that runs on each
+# push to the default branch, or nothing deploys by itself. A manual run on the
+# default branch deploys one chosen commit, for example the first one, or onto a
+# replaced server. It does not wait for ci, so give the SHA of a commit that passed.
 # Run scripts/pin-slipway.sh from the Slipway repo to replace <full-sha>.
 name: deploy
 
 on:
   workflow_run:
+    # The name of your own workflow, not its file name.
     workflows: [ci]
     types: [completed]
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full SHA of a commit that passed ci. Empty means the newest commit on the default branch, tested or not.
+        type: string
+        default: ""
+      first_deploy:
+        description: Only for the first deploy of the app, its first deploy onto a replaced server, or the end of a restore.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   deploy:
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     uses: <owner>/slipway/.github/workflows/deploy.yml@<full-sha>
     with:
+      # The same name as service in config/deploy.yml.
       app: <app>
       app_dir: .
       app_url: https://<app>.example.com
       # A private repo needs GitHub Enterprise Cloud for attestations.
-      # On Free, Pro or Team, a private repo sets attest: false.
+      # On Free, Pro or Team, a private repo sets attest: false. Then nothing
+      # can verify an existing image, so every run builds the commit again.
       attest: true
-      # true only for the first deploy, when /version.json cannot answer yet.
-      # Remove it in the next pull request.
-      first_deploy: false
+      sha: ${{ inputs.sha || '' }}
+      # Never edit this line. For the first deploy, when /version.json cannot
+      # answer yet, start a manual run with first_deploy. A fixed value here
+      # would cut that input off, and a host replacement needs it.
+      first_deploy: ${{ inputs.first_deploy || false }}
     # A called workflow gets no more than these. attestations and id-token
     # let it sign the image provenance and SBOM.
     permissions:

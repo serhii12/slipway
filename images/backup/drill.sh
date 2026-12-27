@@ -53,9 +53,12 @@ echo "Restoring $APP/$KEY (uploaded $uploaded_utc)"
 
 # The dump was written through a pipe, so it restores in order (no -j).
 # The identity goes through a pipe and never reaches a disk.
+# Not --single-transaction: it locks every table and index until it commits,
+# and a large schema runs out of the lock table. docs/restore.md restores the
+# same way, so a drill that passes says the real restore will too.
 rclone cat "r2:$R2_BUCKET/$APP/$KEY.dump.age" \
   | age -d -i <(printf '%s\n' "$IDENTITY") \
-  | pg_restore -h "$SCRATCH" -U postgres -d postgres --single-transaction --no-owner --no-privileges
+  | pg_restore -h "$SCRATCH" -U postgres -d postgres --exit-on-error --no-owner --no-privileges
 
 psql -h "$SCRATCH" -U postgres -d postgres -X -At -v ON_ERROR_STOP=1 \
   -v mschema="$MIGRATIONS_SCHEMA" -v mtable="$MIGRATIONS_TABLE" -v mcol="$MIGRATIONS_COLUMN" \

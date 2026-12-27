@@ -6,7 +6,7 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 
 ### Changes that need action
 
-- App names must not end in `-app`, `-owner` or `-backup`. `scripts/app-database.sh` and the rollback workflow refuse such a name. The group role of such an app has the name of a login role of another app.
+- App names must not end in `-app`, `-owner` or `-backup`. `scripts/app-database.sh` and the deploy, rollback and drill workflows refuse such a name. The group role of such an app has the name of a login role of another app.
 - `scripts/app-database.sh` sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app`. They apply at the next run of the script, to new connections. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. Pass the same flags on every run, in a password rotation too. A run without them sets the defaults again. `0` turns one off.
 - The nightly backup of each app starts up to 30 minutes after 03:00 UTC. The delay comes from the app name. Run a backup by hand with `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`.
 - `scripts/pin-slipway.sh` refuses a full SHA that is not a commit on the default branch of the Slipway repo. `--allow-unmerged` skips the check.
@@ -24,6 +24,19 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 - Removing an app from `apps` no longer fails. It deletes the app's DNS record and its Tailscale identity, and it forgets the backup bucket. To cut off only the CI, set `"ci_enabled": false`. See [docs/retire-an-app.md](docs/retire-an-app.md).
 - `scripts/pin-slipway.sh` and `scripts/check-pins.sh` need bash 4 or newer, and say so. On macOS, run `brew install bash`.
 - The pre-deploy hook template caps the migration container at 512 MB and gives it a writable `/tmp`. Copy the new hook to get both. Raise `migrate_memory` if a migration exits with 137. The `/tmp` is `noexec`.
+- Breaking: the `app` input of the deploy workflow must equal `service` in `config/deploy.yml`. `service` must be plain text, not ERB. The deploy stops otherwise.
+- Breaking: the secrets file of the platform template is `.kamal/secrets-common` now. With `-d <server>`, Kamal does not read `.kamal/secrets`. In the infra repo, run `git mv platform/.kamal/secrets platform/.kamal/secrets-common`.
+- Breaking: `image` in `config/deploy.yml` must be `<owner>/<app>` in lowercase, and `registry.server` must be `ghcr.io`. Kamal could deploy another image than the one that the workflow tested. `service`, `image` and `registry.server` must be plain text, each there once. Before the deploy, the workflow also compares them with the output of `kamal config`.
+- Copy `templates/service/.kamal/hooks/pre-deploy` again. It takes the image of the migration from `kamal config`. Keep your `migrate_command`.
+- Breaking: with `attest: false`, every deploy run builds the image again. A re-run puts a new digest under the same tag.
+- With `attest: true`, a deploy reuses the image of its commit when the provenance verifies. If the image exists and does not verify, the deploy stops. Deploy a newer commit, or have the owner delete that image version in GHCR. If the image verifies but its labels name another commit or service, someone moved the tag. The deploy stops until you delete that tag.
+- The smoke test, the read of the live version and the live checks of the deploy and the rollback need a 200 on `/version.json` and `/up`. They accepted a redirect before.
+- Copy `templates/service/.github/workflows/deploy.yml` again to get manual runs with `sha` and `first_deploy`. [docs/host-replacement.md](docs/host-replacement.md) needs them. Keep your own values. For a first deploy, start a manual run with `first_deploy`. Do not edit the `first_deploy` line of the file.
+- The scratch Postgres of the drill has a cap of 512 MB and 1 CPU. Raise `scratch_memory` or `scratch_cpus` if a drill of a large database fails or is slow.
+- A drill waits up to 20 minutes for another drill on the same server, then it fails. Give each app its own hour in `restore-drill.yml`. The lock is a container with the name `slipway-drill-claim` on the server. Move every app on a server to this version, because a drill of an older pin takes no claim.
+- The rollback guard refuses more migrations: `SET NOT NULL`, a new `NOT NULL` column, a new constraint, a unique index, a `CHECK`, `REFERENCES`, `UNIQUE`, `PRIMARY KEY`, `EXCLUDE` or `GENERATED` on a new column, and the same helpers of Rails and Alembic. It allows them on a table that the same migration creates. It needs bash 4 or newer, and perl.
+- An app must not migrate at start on the server, because `<db>_app` has no DDL rights. See [README.md](README.md#adopt-slipway-in-a-new-service).
+- Apps that use node-postgres need `?uselibpqcompat=true&sslmode=require` in `DATABASE_URL` and `MIGRATE_DATABASE_URL`.
 
 ### Move an infra repo to this version
 
@@ -72,6 +85,25 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - The rollback workflow accepted a redirect on `/up`. It needs a 200 now. Its live check stops after five minutes even when every request hangs, and a transfer that fails after the headers no longer counts.
 - The backup image workflow took the image digest from a read of the tag after the push. The digest is the one of the local image now, and the registry must agree.
 - `tests/pin-slipway.sh` and `tests/backup-restore.sh` run on macOS.
+- Kamal refused every image of the deploy workflow, because the image had no `service` label. The build sets it now.
+- The deploy workflow took the image digest from a read of the tag after the push. The digest is the one of the local image now, and the registry must agree.
+- The live check of the deploy stops after five minutes even when every request hangs. A transfer that fails after the headers no longer counts.
+- The drill and [docs/restore.md](docs/restore.md) restore with `--exit-on-error`, not `--single-transaction`. A schema with thousands of tables ran out of locks.
+- [docs/restore.md](docs/restore.md) keeps the maintenance page up during the swap.
+- [docs/restore.md](docs/restore.md) reads the live SHA from the containers on the server. The newest successful run can name an older commit than the live one. The procedure also holds new deploys while it runs.
+- A cancel of the drill before its first contact with the server failed on the host key. It has nothing to remove then, and passes now.
+- `kamal registry logout` for the platform service has `-d <server>` in the docs.
+- The rollback guard skipped a migration with a special character in its path, and one with the same text as another. It checks both now, and it refuses when git fails.
+- A string, a quoted name or a comment could hide a new rule from the rollback guard, and `SET NOT NULL` on a new table was refused. The guard reads them as Postgres does now. The rows of `COPY FROM stdin`, an escape string over two lines and a change of the search path no longer hide a rule. It allows `CREATE TABLE ... AS`, a new partition of a new table, SQL text that a query only returns, and a column with the name `generated`. It allows a foreign key from a new table to an existing one. [docs/design.md](docs/design.md#schema-changes-ship-in-two-releases) states what that can break.
+- The backup image build retries a failed download.
+- Two drills that started together could both start a scratch Postgres, and a drill could remove the running one of another environment.
+- A drill passed when its cleanup failed, and a cancelled drill left its network. A failed cleanup turns a passed drill red now.
+- A retry could deploy an image without an SBOM when the first run stopped between the two attestations. The retry adds the SBOM now, and every deploy with `attest: true` needs a verified one.
+- [docs/restore.md](docs/restore.md) ends with a deploy, not with `kamal app boot`. A dump can be older than a migration that the app needs, and only a deploy applies it. It also has steps for a database that is missing, and for an app that is already down.
+- The docs and the service template say that a service repo needs its own `ci` workflow. The first deploy takes the SHA that passed it.
+- The smoke test went on when it could not remove its container.
+- The log masks the registry token of the image lookup.
+- [docs/restore.md](docs/restore.md) runs Kamal from the app repo again after `scripts/app-database.sh`, and has its own retry steps for a server that is gone.
 
 ### Added
 
@@ -82,6 +114,11 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - `delete_protection` per server and `ci_enabled` per app.
 - `infra_ci` and `infra_plan_ci` in `tailscale_tags`, for a self-hosted Infisical.
 - [docs/retire-an-app.md](docs/retire-an-app.md) cuts off an app's CI, or retires the app and keeps its backups.
+- The deploy input `sha` deploys one chosen commit of the default branch.
+- The drill inputs `scratch_memory` and `scratch_cpus`.
+- `tests/deploy-image.sh` runs the image steps of the deploy workflow against a local registry. CI runs it.
+- `tests/restore-drill.sh` runs two drills at the same moment against the local Docker. CI runs it.
+- `tests/e2e/` runs the whole kit once on a local OrbStack machine. CI does not run it.
 - CI runs zizmor on the workflows.
 - `tests/app-database.sh` tests the name, URL and flag checks of `scripts/app-database.sh` without Docker.
 - The service template explains when `max(MIGRATIONS_COLUMN)` gives a wrong answer.

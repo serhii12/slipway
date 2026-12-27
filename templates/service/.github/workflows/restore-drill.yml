@@ -4,6 +4,8 @@ name: restore-drill
 
 on:
   schedule:
+    # Drills on one server wait for each other, for 20 minutes at most. Give
+    # each app on the server its own hour.
     - cron: "17 5 1 * *"
   workflow_dispatch:
 

@@ -31,12 +31,18 @@ if [ -z "${MIGRATE_DATABASE_URL:-}" ]; then
 fi
 read -r -a cmd <<<"$migrate_command"
 
-# Kamal is a Ruby gem, so Ruby is on every machine that runs this hook.
-if ! read -r image host user < <(ruby -ryaml -e '
-  c = YAML.load_file("config/deploy.yml")
-  puts [ "#{c.dig("registry", "server")}/#{c["image"]}", c.dig("accessories", "backup", "host"), c.dig("ssh", "user") || "root" ].join(" ")
-') || [ -z "${user:-}" ]; then
-  echo "pre-deploy: cannot read the image, the backup host or the SSH user from config/deploy.yml." >&2
+# Kamal says which image it deploys, after ERB and merges, so the migration
+# always runs from that same image. Kamal is a Ruby gem, and this finds it in a
+# bundle too, where no kamal command is on the PATH.
+kamal_config() {
+  ruby -e 'load Gem.activate_bin_path("kamal", "kamal")' -- config \
+    --version="$KAMAL_VERSION" ${KAMAL_DESTINATION:+--destination="$KAMAL_DESTINATION"}
+}
+if ! config="$(kamal_config)" || ! read -r image host user < <(ruby -ryaml -rdate -e '
+  c = YAML.safe_load(STDIN.read, permitted_classes: [Symbol, Date, Time], aliases: true)
+  puts [ c[:absolute_image], c.dig(:accessories, "backup", "host"), c.dig(:ssh_options, :user) ].join(" ")
+' <<<"$config") || [ -z "${user:-}" ]; then
+  echo "pre-deploy: cannot read the image, the backup host or the SSH user from kamal config." >&2
   exit 1
 fi
 
@@ -45,10 +51,10 @@ fi
 install -m 0700 -d ~/.ssh
 ssh-keygen -F "$host" >/dev/null 2>&1 || ssh-keyscan -T 15 "$host" >>~/.ssh/known_hosts 2>/dev/null
 
-echo "pre-deploy: migrating with $image:$KAMAL_VERSION on $host"
+echo "pre-deploy: migrating with $image on $host"
 # Migration tools often write a cache or a lock file, and the root is read-only.
 # Docker mounts this /tmp noexec. Use --tmpfs /tmp:exec if a tool runs a file from it.
 DATABASE_URL="$MIGRATE_DATABASE_URL" DOCKER_HOST="ssh://$user@$host" docker run --rm --network kamal \
   --memory "$migrate_memory" --tmpfs /tmp \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-  -e DATABASE_URL "$image:$KAMAL_VERSION" "${cmd[@]}"
+  -e DATABASE_URL "$image" "${cmd[@]}"

@@ -386,8 +386,8 @@ sum="$(printf alpha | cksum)"
 for jitter in 1800 1800 oops 90000 7201; do
   rm -f "$WORK"/bucket-alpha/alpha/* "$WORK/slept"
   : >"$WORK/hc.log"
-  in_backup alpha backup.sh PATH="$WORK/sleepshim:${shim_path#"$WORK/shim:"}" BACKUP_JITTER_SECONDS="$jitter" </dev/null >/dev/null 2>&1 \
-    || fail "backup failed with BACKUP_JITTER_SECONDS=$jitter"
+  in_backup alpha backup.sh PATH="$WORK/sleepshim:${shim_path#"$WORK/shim:"}" BACKUP_JITTER_SECONDS="$jitter" </dev/null >"$WORK/jitter.out" 2>&1 \
+    || fail "backup failed with BACKUP_JITTER_SECONDS=$jitter: $(tail -n 8 "$WORK/jitter.out")"
   [ "$(cat "$WORK/slept")" = "$(( ${sum%% *} % 1800 ))" ] || fail "backup slept $(cat "$WORK/slept") s with BACKUP_JITTER_SECONDS=$jitter"
   [ ! -s "$WORK/pings-at-sleep" ] || fail "backup pinged before its start delay"
 done
