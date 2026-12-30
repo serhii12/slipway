@@ -29,6 +29,76 @@ $dir{""} = 1;
 # Blanks a part and keeps its line breaks, so every line number stays right.
 sub blank { my $text = shift; $text =~ s/[^\n]//g; $text }
 
+# One line without code blocks and comment blocks. A quote is a document of its
+# own, so it gets a state of its own.
+sub state { return {fence => "", comment => 0, paragraph => 0, items => [], quote => undef} }
+sub line {
+  my ($state, $line) = @_;
+  if ($state->{fence}) {
+    my $mark = quotemeta substr $state->{fence}, 0, 1;
+    my $length = length $state->{fence};
+    $state->{fence} = "" if $line =~ /^\s*(?:$mark){$length,}\s*$/;
+    return "";
+  }
+  if ($state->{comment}) {
+    return "" unless $line =~ s/^.*?-->//;
+    $state->{comment} = 0;
+    return $line;
+  }
+  if ($line !~ /\S/) {
+    @$state{qw(paragraph quote)} = (0, undef);
+    return "";
+  }
+  # Four spaces make a code block only where no paragraph goes on, and inside a
+  # list they count from the text of the item. So items holds those columns.
+  my $items = $state->{items};
+  my $column = length(($line =~ /^( *)/)[0]);
+  my $rule = $line =~ /^\s*([-*_])(?:\s*\1){2,}\s*$/;
+  my $block = $rule || $line =~ /^\s*(?:\#{1,6}\s|>|[-*+]\s|\d{1,9}[.)]\s|`{3}|~{3})/;
+  my $left = 0;
+  while (@$items && $column < $items->[-1] && ($block || !$state->{paragraph})) {
+    pop @$items;
+    $left = 1;
+  }
+  my $limit = 4 + ($items->[-1] // 0);
+  return "" if !$state->{paragraph} && $column >= $limit;
+  # Inside a paragraph, a new numbered list has to start with 1.
+  $block = 0 if $state->{paragraph} && !$left && $line =~ /^\s*(?!0*1[.)])\d{1,9}[.)]\s/;
+  my $rest = $line;
+  while ($block && !$rule && $column < $limit && $rest =~ s/^(\s*(?:[-*+]|\d{1,9}[.)]))(\s+|$)//) {
+    my ($marker, $gap) = ($1, $2);
+    $marker =~ s/^\s+//;
+    $column += length $marker;
+    # Five spaces or more after the marker start a code block in the item.
+    my $code = length $gap > 4;
+    push @$items, $column + ($code || $gap eq "" ? 1 : length $gap);
+    @$state{qw(paragraph quote)} = (0, undef);
+    return "" if $code && $rest =~ /\S/;
+    $column += length $gap;
+    $limit = 4 + $items->[-1];
+  }
+  if ($column < $limit && $rest =~ s/^\s*> ?//) {
+    my $mark = substr $line, 0, length($line) - length $rest;
+    $state->{quote} //= state();
+    my $inside = line($state->{quote}, $rest);
+    # A paragraph in a quote goes on in a line without the mark.
+    $state->{paragraph} = $state->{quote}{paragraph};
+    return $inside eq "" ? "" : $mark . $inside;
+  }
+  $state->{quote} = undef if $block || !$state->{paragraph};
+  if ($rest =~ /^\s*<!--(?!.*-->)/) {
+    @$state{qw(paragraph comment)} = (0, 1);
+    $line =~ s/<!--.*/\x01/;
+    return $line;
+  }
+  $state->{paragraph} = !$rule && $rest =~ /\S/ && $rest !~ /^\s*\#{1,6}\s/;
+  if ($rest =~ /^\s*(`{3,}(?=[^`]*$)|~{3,})/) {
+    @$state{qw(paragraph fence)} = (0, $1);
+    return "";
+  }
+  return $line;
+}
+
 # Text without front matter, code blocks and comments. GitHub makes no link or
 # heading from those.
 sub markdown {
@@ -37,53 +107,16 @@ sub markdown {
   my $text = do { local $/; <$in> } // "";
   $text =~ s/\r\n/\n/g;
   $text =~ s/\A(---\n.*?\n---\n)/blank($1)/se;
-  # Four spaces make a code block only where no paragraph goes on, and inside a
-  # list they count from the text of the item. So @items holds those columns.
-  my ($fence, $comment, $paragraph, @items, @lines) = ("", 0, 0);
+  my ($state, @lines) = (state());
   for my $line (split /\n/, $text, -1) {
-    my ($space) = $line =~ /^([ \t]*)/;
-    1 while $space =~ s/^( *)\t/$1 . " " x (4 - length($1) % 4)/e;
-    my $column = length $space;
-    if ($fence) {
-      my $mark = quotemeta substr $fence, 0, 1;
-      my $length = length $fence;
-      $fence = "" if $line =~ /^[\s>]*(?:$mark){$length,}\s*$/;
-      $line = "";
-    } elsif ($comment) {
-      $comment = 0 if $line =~ /-->/;
-    } elsif ($line !~ /\S/) {
-      $paragraph = 0;
-    } else {
-      my $rule = $line =~ /^\s*([-*_])(?:\s*\1){2,}\s*$/;
-      my $block = $rule || $line =~ /^\s*(?:\#{1,6}\s|>|[-*+]\s|\d{1,9}[.)]\s|`{3}|~{3})/;
-      pop @items while @items && $column < $items[-1] && ($block || !$paragraph);
-      my $limit = 4 + (@items ? $items[-1] : 0);
-      if (!$paragraph && $column >= $limit) {
-        $line = "";
-      } else {
-        my $rest = $line;
-        while (!$rule && $column < $limit && $rest =~ s/^(\s*(?:[-*+]|\d{1,9}[.)]))(\s+|$)//) {
-          my ($marker, $gap) = ($1, $2);
-          $marker =~ s/^\s+//;
-          # Five spaces or more after the marker start a code block in the item.
-          push @items, $column + length($marker) + (length $gap > 4 || $gap eq "" ? 1 : length $gap);
-          $column += length($marker) + length $gap;
-          $limit = 4 + $items[-1];
-        }
-        $paragraph = !$rule && $rest =~ /\S/ && $rest !~ /^\s*\#{1,6}\s/;
-        $comment = 1 if $rest =~ /^\s*<!--(?!.*-->)/;
-        if ($line =~ /^[\s>]*(?:[-*+]\s+|\d+[.)]\s+)*(`{3,}(?=[^`]*$)|~{3,})/) {
-          ($fence, $paragraph) = ($1, 0);
-          $line = "";
-        }
-      }
-    }
-    push @lines, $line;
+    1 while $line =~ s/^([ >*+\-\d.)]*)\t/$1 . " " x (4 - length($1) % 4)/e;
+    push @lines, line($state, $line);
   }
   $text = join "\n", @lines;
-  # The mark holds the place, because GitHub keeps the space before a comment
-  # in a heading. slug() drops it.
-  $text =~ s/(<!--.*?-->)/"\1" . blank($1)/gse;
+  # A comment inside a paragraph ends with it. Without this limit, one that never
+  # closes would hide the links up to the next comment. The mark holds the place,
+  # because GitHub keeps the space before a comment in a heading. slug() drops it.
+  $text =~ s/(<!--(?:(?!\n[ \t]*\n).)*?-->)/"\1" . blank($1)/gse;
   return $text;
 }
 
@@ -210,8 +243,9 @@ for my $path (@docs) {
   $text =~ s/$code/blank($&)/ge;
   my @targets;
   while ($text =~ m{
-      \]\(\s*(?:<([^>\n]*)>|((?:[^\s()\\]|\\.|\((?:[^\s()]*)\))*))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)
+      \]\(\s*(?:<([^>\n]*)>|((?:[^\s()\\]|\\.|(?&nested))*))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)
     | ^[ ]{0,3}\[[^\]\n]+\]:[ \t]*(?:\n[ \t]*)?(?:<([^>\n]*)>|(\S+))
+      (?(DEFINE)(?<nested>\((?:[^\s()\\]|\\.|(?&nested))*\)))
   }gmx) {
     push @targets, [$-[0], unescape($1 // $2 // $3 // $4)];
   }
@@ -244,6 +278,7 @@ cd "$WORK/repo"
 git init -q .
 echo x >"docs/a file.txt"
 echo x >"docs/a(1).txt"
+echo x >"docs/b(c(d)).txt"
 echo x >docs/my_file.txt
 cat >docs/other.md <<'MD'
 ---
@@ -296,6 +331,31 @@ cat >README.md <<'MD'
 After the list.
 
     [indented code](none.md)
+
+-     [indented code after a marker](none.md)
+
+        [more of it](none.md)
+1.     [indented code after a marker](none.md)
+- -     [indented code after two markers](none.md)
+-		[indented code after tabs](none.md)
+
+>     [indented code in a quote](none.md)
+>
+> - A list
+>
+>       [indented code in a list in a quote](none.md)
+> ```md
+> [block](none.md)
+> ```
+
+- >     [indented code in a quote in a list](none.md)
+
+<!-- A comment
+
+[comment](none.md)
+-->
+
+[aa](docs/b(c(d)).txt) [ab](docs/b\(c\(d\)\).txt)
 MD
 git add -A
 check . >"$WORK/out" || { cat "$WORK/out" >&2; fail "refused good links"; }
@@ -332,6 +392,8 @@ broken '[a](<>)' 'The target is empty'
 broken '[a](docs/other.md/)' 'no slash belongs after it'
 broken $'[a]:\n  none.md' 'no such file'
 broken '[a](docs/other.md#a--b)' 'no such heading'
+broken '[a](none(a(b)).md)' 'links to none(a(b)).md'
+broken '[a](none(a(b(c))).md "title")' 'links to none(a(b(c))).md'
 # Each of these looks like indented code, and GitHub makes a link of it.
 broken_at() { # broken_at LINE TEXT
   printf '# Top\n\n%s\n' "$2" >README.md
@@ -344,6 +406,15 @@ broken_at 5 $'10. A list\n\n       [a](none.md)'
 broken_at 7 $'- A list\n  - A second one\n\n    [b](docs/other.md)\n      [a](none.md)'
 broken_at 6 $'- A list\nthat goes on\n\n    [a](none.md)'
 broken_at 6 $'<!--\n\n    -->\n[a](none.md) <!-- b -->'
+broken_at 6 $'Text <!--\n\n    -->\n[a](none.md)\n\n<!-- b -->'
+broken_at 5 $'Text <!--\n\n[a](none.md)\n\n-->'
+broken_at 5 $'> Text <!--\n>\n> [a](none.md)\n>\n> -->'
+broken_at 3 '-    [a](none.md)'
+broken_at 3 '>    [a](none.md)'
+broken_at 4 $'> A quote\n>     [a](none.md)'
+broken_at 4 $'> A quote\n    [a](none.md)'
+broken_at 4 $'A paragraph\n2.     [a](none.md)'
+broken_at 5 $'> ```\n> A block that ends with its quote\n[a](none.md)'
 touch docs/new.md
 broken '[a](docs/new.md)' 'no such file'
 echo "ok - a missing file, a wrong case, a missing heading and an empty target fail, with file and line"
