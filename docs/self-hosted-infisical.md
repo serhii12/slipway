@@ -16,7 +16,7 @@ Machine identity OIDC auth for GitHub Actions works in the open-source core:
 
 We checked these files at the pinned version, `v0.167.26`, on 27 December 2026. Newer versions move them to other folders.
 
-Some features are off without a license [4]. Slipway uses none of them. They include audit logs, point-in-time recovery, secret rotation, SAML and OIDC sign-in for people, and custom roles.
+Some features are off without a license [4]. They include audit logs, point-in-time recovery, secret rotation, SAML and OIDC sign-in for people, and custom roles. Without a license, self-hosted Infisical has no audit log. You cannot inspect a log inside Infisical to see who read or changed a secret. No step on this page has run on a real account yet.
 
 ## How it fits the platform
 
@@ -70,13 +70,14 @@ Some features are off without a license [4]. Slipway uses none of them. They inc
    kamal registry logout
    ```
 
-9. On the server, publish Infisical on the tailnet. `--bg` keeps the setting after a reboot. HTTPS on port 443 is the default mode.
+9. On the server, publish Infisical on the tailnet. `--bg` keeps the setting after a reboot. HTTPS on port 443 is the default mode. Check `tailscale serve status` right after. Confirm that it shows a tailnet-only proxy and that `Funnel` is off. Never run `tailscale funnel` for Infisical.
 
    ```sh
    ssh root@<server> tailscale serve --bg 8080
+   ssh root@<server> tailscale serve status
    ```
 
-10. Open `https://<server>.<tailnet>.ts.net`. Create the admin account. In the server admin console, turn off sign-ups for everyone else.
+10. Open `https://<server>.<tailnet>.ts.net`. Create the admin account. Turn on MFA (2FA) on the admin account right away. In the server admin console, turn off sign-ups for everyone else.
 11. Re-create the projects and the machine identities as in the README. The identities use OIDC auth with the same subjects and claims as on Infisical Cloud. The new projects get new slugs [15]. Put them in the `INFISICAL_..._PROJECT` variables of each repo, and the new identity IDs in the `INFISICAL_..._IDENTITY_ID` variables. Copy each secret value from the cloud projects.
 12. Point the workflows at the new instance. In each service repo and in the infra repo, set the GitHub variable `INFISICAL_API_URL` to `https://<server>.<tailnet>.ts.net`. Each reusable workflow passes it to the `domain` input of the Infisical action [12]. A caller can also set the input `infisical_url`, which wins over the variable. Without either, the workflows use `https://app.infisical.com`.
 13. In Tailscale, give the federated identity `infra-plan` the scope `auth_keys` next to `all:read`, and the tag `tag:ci-infra-plan`, or your own `infra_plan_ci` tag. Without them, plan and drift cannot join the tailnet, so they cannot reach Infisical. The identity `infra-apply` mints `tag:ci-infra` already, because `tag:slipway-infra` owns that tag.
@@ -259,11 +260,12 @@ The dump comes through a one-off container of the backup image. It needs only th
       | ssh deploy@<server> docker exec -i infisical-db psql -X -q -U infisical -d infisical
     ```
 
-16. Boot Infisical. Then publish it on the tailnet.
+16. Boot Infisical. Then publish it on the tailnet and verify that `Funnel` is off.
 
     ```sh
     kamal accessory boot server
     ssh root@<server> tailscale serve --bg 8080
+    ssh root@<server> tailscale serve status
     ```
 
 17. Open `https://<server>.<tailnet>.ts.net`. Sign in and open one secret. A wrong `ENCRYPTION_KEY` shows here first. If the secret does not open, stop. Do not go on to the backup.

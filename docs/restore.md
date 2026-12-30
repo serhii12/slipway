@@ -4,6 +4,8 @@ Use this procedure when an app database is lost or damaged and you must put back
 
 The app database is on the server's shared Postgres, `platform-db`, next to the databases of other apps. The procedure touches only this app's database. It restores into a new database first. It swaps the names only after the new copy matches its receipt. A damaged database stays on disk until you delete it. A database that is missing needs no swap, and step 11 has its own command for that.
 
+Slipway backs up only the Postgres database of each app. It does not back up app Docker volumes or files outside Postgres. No step here has run on a real account yet.
+
 WARNING: Visitors get a maintenance page with status 503 from step 10 to step 13. Writes made after the dump are lost. Tell your users before you start.
 
 ## What you need
@@ -32,7 +34,7 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
    export DOCKER_HOST="ssh://deploy@$HOST"
    ```
 
-2. Read the age identity into memory from the project `<app>-drill`. Do not write it to a file.
+2. Read the age identity into memory from the project `<app>-drill`. Do not write it to a file. If Infisical is down, read the offline copy of `AGE_IDENTITY` from your password manager instead.
 
    ```sh
    AGE_IDENTITY="$(infisical secrets get AGE_IDENTITY --projectId=<id of project <app>-drill> --env=prod --path=/ --plain)"
