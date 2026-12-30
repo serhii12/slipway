@@ -313,10 +313,18 @@ jobs:
         if: hashFiles(format('{0}/cloudflare-ips.auto.tfvars.json', inputs.working_directory)) != ''
         continue-on-error: true
         run: |
-          want="$(jq -n \
-            --arg v4 "$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v4/ | grep -v '^$')" \
-            --arg v6 "$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v6/ | grep -v '^$')" \
-            '{cloudflare_ips: {ipv4: ($v4 | split("\n")), ipv6: ($v6 | split("\n"))}}' | jq -S .)"
+          # Each download is a command of its own. Among the arguments of jq, one
+          # that sent data and then failed would go unseen, and the check would pass.
+          refuse() {
+            echo "::error::The download of Cloudflare's list $1 failed or was empty. Nothing was compared."
+            exit 1
+          }
+          v4="$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v4/)" || refuse ips-v4
+          v6="$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v6/)" || refuse ips-v6
+          [[ "$v4" == *[![:space:]]* ]] || refuse ips-v4
+          [[ "$v6" == *[![:space:]]* ]] || refuse ips-v6
+          want="$(jq -nS --arg v4 "$v4" --arg v6 "$v6" \
+            'def list: split("\n") | map(select(. != "")); {cloudflare_ips: {ipv4: ($v4 | list), ipv6: ($v6 | list)}}')"
           if [ "$want" != "$(jq -S . cloudflare-ips.auto.tfvars.json)" ]; then
             echo "::error::Cloudflare IP ranges changed. Run scripts/refresh-cloudflare-ips.sh and open a pull request."
             exit 1

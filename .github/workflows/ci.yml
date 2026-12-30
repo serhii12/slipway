@@ -138,6 +138,8 @@ jobs:
         run: tests/output-summary.sh
       - name: docs-links
         run: tests/docs-links.sh
+      - name: cloudflare-ips
+        run: tests/cloudflare-ips.sh
       - name: app-database
         run: tests/app-database.sh
       # Docker, yq 4, jq, curl, ruby, perl and python3 are part of the runner image.

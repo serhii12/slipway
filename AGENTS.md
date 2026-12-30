@@ -53,6 +53,7 @@ infra/modules/r2-backups/tests/retire.sh
 tests/plan-guard.sh
 tests/output-summary.sh
 tests/docs-links.sh
+tests/cloudflare-ips.sh
 tests/pin-slipway.sh
 tests/new-app.sh
 tests/rollback-guard.sh

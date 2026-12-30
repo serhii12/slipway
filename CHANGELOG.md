@@ -85,6 +85,7 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 ### Fixed
 
 - The nightly drift job could send a green ping and then fail on a stale Cloudflare IP list. The list check runs first now, before the job loads secrets, and a failed check sends the failure ping. The job still looks for drift after it.
+- The Cloudflare IP check of the nightly drift job could pass after a download that sent data and then failed. It checks each download now, and it refuses an empty list. `tests/cloudflare-ips.sh` tests it.
 - cloud-init did not reload sshd on a new Ubuntu 24.04 server, because `/run/sshd` did not exist yet and sshd had not started. It makes the folder first now.
 - The infra output `backup_buckets` was always empty. It names each app's bucket now.
 - New servers wrote container logs with Docker's `local` driver, so the shared collector found no log files. They use `json-file` with size limits now.
