@@ -18,7 +18,7 @@ Nothing in this kit has run on real accounts yet. No live alert has reached a hu
 
 ## Alert rules to create in your telemetry backend
 
-`platform-otel` ships host metrics, Docker container stats, container logs, app traces and metrics, and collector self-metrics to your telemetry backend. The collector also reads `/var/log/auth.log` from the server through the `/hostfs` mount (`file_log/auth`, `start_at: end`). It sends lines of login, sudo and account programs only. It removes the command, variables and folders of a sudo or pkexec call, all text after a user name that sshd calls invalid except the source address and port, and the user name of a failed console login. Then the lines go through the same redaction pipeline to your logs backend.
+`platform-otel` ships host metrics, Docker container stats, container logs, app traces and metrics, and collector self-metrics to your telemetry backend. The collector also reads `/var/log/auth.log` from the server through the `/hostfs` mount (`file_log/auth`, `start_at: end`). It sends lines of login, sudo and account programs only. It removes the command, variables and folders of a sudo or pkexec call, a user name that sshd calls invalid and all text after it except the source address and port, and the user name of a failed console login. Then the lines go through the same redaction pipeline to your logs backend.
 
 These limits apply to `/var/log/auth.log` (see the comments in `templates/platform/otel/collector.yaml`):
 
