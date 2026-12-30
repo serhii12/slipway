@@ -46,11 +46,11 @@ receivers:
         add_metadata_from_filepath: false
 
   # Logins, so the backend can alert on one that nobody expected. The mount of
-  # the host root already holds the file. rsyslog writes it, and cloud-init does
-  # not install rsyslog. Nobody has checked that the ubuntu-24.04 image of Hetzner
-  # ships it. Without the file, no login reaches the backend, and this collector
-  # logs no error and no warning. So an operator sees nothing at all. Log in once
-  # and look for that login in the backend.
+  # the host root covers the path of the file. rsyslog writes that file, and
+  # cloud-init does not install rsyslog. It is unverified that the ubuntu-24.04
+  # image of Hetzner ships it. Without the file, no login reaches the backend and
+  # this collector logs no error and no warning, so an operator sees nothing at
+  # all. Log in once and look for that login in the backend.
   # What it cannot show:
   #   A Tailscale SSH session appears as a session of login or su. Only a root
   #   shell also shows the tailnet IP.
