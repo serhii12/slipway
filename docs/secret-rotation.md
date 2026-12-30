@@ -8,10 +8,12 @@ Rotating a simple app secret is one Infisical edit and one redeploy, with no inf
 
 - Each secret has an owner, a scope and a rotate-by date.
 - Write the rotate-by date in the Infisical secret comment when you create or rotate the secret.
-- The `maintenance` skill lists every secret whose rotate-by date falls in the next 30 days.
+- Keep a non-secret expiry ledger (for example `secret-dates.md`) in the private infra repo with each secret's name, owner, scope and rotate-by date. Put no secret values in it. The read-only `maintenance` skill cannot read Infisical, so it reads that ledger to find dates falling in the next 30 days. Without a ledger, the skill reports rotate-by dates as unknown.
 - Rotate at once when a secret may have leaked. Do not wait for the date.
 
 Owner roles: the platform owner runs the servers and the infra repo. The app owner runs one service repo. In a one-person shop, both are you.
+
+No procedure on this page has run on a real account yet.
 
 ## App secrets, Infisical project `<app>`
 
@@ -22,7 +24,7 @@ Only the app's deploy identity can read this project.
 | `DATABASE_URL` | app owner | `<db>_app` on `platform-db`: rows of the app's own database only | 180 days after creation |
 | `MIGRATE_DATABASE_URL` | app owner | `<db>_owner` on `platform-db`: owns the app's database and schema. Only the pre-deploy hook reads it. | 180 days after creation |
 | `BACKUP_DATABASE_URL` | app owner | `<db>_backup` on `platform-db`: reads the app's own database only | 180 days after creation |
-| `CLOUDFLARE_ORIGIN_CERT`, `CLOUDFLARE_ORIGIN_KEY` | platform owner | TLS between Cloudflare and kamal-proxy. One pair for every app of the zone, unless you made [one per app host](design.md#apps-on-one-zone-share-one-tls-key). | 30 days before the certificate expires |
+| `CLOUDFLARE_ORIGIN_CERT`, `CLOUDFLARE_ORIGIN_KEY` | platform owner | TLS between Cloudflare and kamal-proxy. Create one pair per app host (recommended), or one shared pair for the zone ([design.md](design.md#apps-on-one-zone-share-one-tls-key)). | 30 days before the certificate expires |
 | `RCLONE_CONFIG_R2_ACCESS_KEY_ID`, `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` | platform owner | object read and write on the bucket `<prefix>-<app>` only | 90 days after creation |
 | `HC_PING_URL`, `HC_DRILL_URL` | app owner | one Healthchecks.io check each | only after a leak |
 
@@ -70,6 +72,29 @@ The infra plan identity reads this project from any ref of the infra repo, pull 
 | `TF_VAR_state_passphrase` | platform owner | the same value as in `slipway-infra-apply` | with the apply copy |
 | `GITHUB_READ_TOKEN` | platform owner | repository administration, read-only, on the listed service repos | when GitHub expires it, at most 90 days |
 | `HC_DRIFT_URL` (optional) | platform owner | one Healthchecks.io check. The nightly drift job pings it. | only after a leak |
+
+## Self-hosted Infisical bootstrap secrets, password manager
+
+These values start the self-hosted Infisical server (`templates/infisical/.kamal/secrets`), so they cannot live inside Infisical. Keep them in a password manager outside Infisical.
+
+| Secret | Owner | Scope | Rotate by |
+|---|---|---|---|
+| `ENCRYPTION_KEY` | platform owner | encrypts secret values in Infisical Postgres. A new key cannot read old dumps without re-encryption. | only after a leak or planned re-encryption |
+| `AUTH_SECRET` | platform owner | signs Infisical user sessions and tokens | 365 days after creation |
+| `POSTGRES_PASSWORD` | platform owner | superuser password for `infisical-db` | 180 days after creation |
+| `DB_CONNECTION_URI` | platform owner | `infisical` app connection URL to `infisical-db` | with `POSTGRES_PASSWORD`, 180 days |
+| `BACKUP_DATABASE_URL` | platform owner | read-only `infisical_backup` role on `infisical-db` | 180 days after creation |
+| `RCLONE_CONFIG_R2_ACCESS_KEY_ID`, `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` | platform owner | object read and write on the bucket `<prefix>-infisical` only | 90 days after creation |
+| `HC_PING_URL`, `HC_DRILL_URL` | platform owner | Healthchecks.io checks for Infisical backups and drills | only after a leak |
+| Infisical `AGE_IDENTITY` (offline copy) | platform owner | decrypts every dump of the Infisical database | 365 days after creation |
+
+`KAMAL_REGISTRY_PASSWORD` in `templates/infisical/.kamal/secrets` takes a short-lived `gh auth token` from your shell and needs no rotation.
+
+## Operator SSH key
+
+| Key | Owner | Scope | Rotate by |
+|---|---|---|---|
+| `operator_public_key` (and its private key) | platform owner | OpenSSH login as `deploy` when Tailscale SSH is off | 365 days after creation, or at once after a laptop loss or leak |
 
 ## Values that need no rotation
 
@@ -173,3 +198,75 @@ OpenTofu reads old state with a fallback key while it writes new state with the 
 2. Update it in the Infisical project that holds it: `slipway-infra-apply` for a write token, `slipway-infra-plan` for a read token.
 3. Run the infra workflow. A read token must pass a plan. A write token must pass an apply.
 4. Delete the old token at the provider.
+
+### Cloudflare Origin CA certificates
+
+Cloudflare sends no notice before an Origin CA certificate expires. Track its expiry date in your non-secret expiry ledger. Create one certificate per app host (recommended) so rotating one app does not touch others.
+
+1. In Cloudflare, create a new Origin CA certificate for the app host (or for the zone if you share one).
+2. Update `CLOUDFLARE_ORIGIN_CERT` and `CLOUDFLARE_ORIGIN_KEY` in the Infisical project `<app>`. If you share one zone certificate, update every app project on that zone.
+3. Stop and ask the owner before deploying. Then re-run the last deploy workflow for each updated app. With `attest: true`, it reuses the verified image. With `attest: false`, it rebuilds the commit.
+4. Run the `release-check` skill on each updated app. Confirm that the public URL answers 200 on `/up` and `/version.json`.
+5. Revoke the old Origin CA certificate in Cloudflare.
+
+### Telemetry backend token (`OTEL_BACKEND_TOKEN`)
+
+WARNING: Rebooting `platform-otel` drops telemetry during the restart. Stop and ask the owner before rebooting on each server.
+
+1. Create a new write token (and user if needed) at your telemetry backend.
+2. Update `OTEL_BACKEND_TOKEN` (and `OTEL_BACKEND_USER` if changed) in the Infisical project `slipway-platform`.
+3. From `platform/` in the infra repo, reboot `platform-otel` on each server.
+
+   ```sh
+   export KAMAL_REGISTRY_PASSWORD="$(gh auth token)"
+   infisical run --env=prod --projectId=<id of project slipway-platform> -- kamal accessory reboot otel -d <server>
+   kamal registry logout -d <server>
+   ```
+
+4. Check that traces, metrics and logs from each server arrive at the telemetry backend.
+5. Revoke the old token at the telemetry backend.
+
+### Platform Postgres superuser password (`POSTGRES_PASSWORD`)
+
+`pg_hba.conf` blocks all network logins as `postgres`, so rotate `POSTGRES_PASSWORD` only after a leak.
+
+WARNING: Rebooting `platform-db` stops the database of every app on that server. Stop and ask the owner first and pick a quiet hour.
+
+1. Generate a new password: `openssl rand -hex 32`.
+2. Update `POSTGRES_PASSWORD` in the Infisical project `slipway-platform`.
+3. On each server, update the `postgres` role password inside `platform-db` over stdin so no password appears in a command line.
+
+   ```sh
+   printf "\\set pw '%s'\nSET log_statement = 'none';\nALTER ROLE postgres PASSWORD :'pw';\n" "<new-password>" \
+     | ssh deploy@<server> docker exec -i -u postgres platform-db psql -X -q -v ON_ERROR_STOP=1 -d postgres
+   ```
+
+4. If you also want the container's environment to hold the new value, reboot `platform-db` from `platform/` in a quiet hour.
+
+   ```sh
+   export KAMAL_REGISTRY_PASSWORD="$(gh auth token)"
+   infisical run --env=prod --projectId=<id of project slipway-platform> -- kamal accessory reboot db -d <server>
+   kamal registry logout -d <server>
+   ```
+
+### Authenticated Origin Pulls certificate (`TF_VAR_origin_pull_certificate`)
+
+Leave `TF_VAR_origin_pull_certificate` unset unless your origin verifies client certificates. Cloudflare sends expiry notices 30 and 14 days before a zone-level certificate expires.
+
+1. Generate or obtain the new client certificate and private key in PEM format.
+2. Encode them as JSON with `certificate` and `private_key` fields.
+3. Update `TF_VAR_origin_pull_certificate` in both `slipway-infra-apply` and `slipway-infra-plan` in Infisical. If `slipway-infra-plan` lacks the value, a plan treats it as null and plans to remove the resource.
+4. Stop and ask the owner before applying live account changes. Run the `infra` workflow with `mode` set to `plan`, review the diff, then run `apply`.
+5. Delete the old private key from your machine after the apply succeeds.
+
+### Leaked Healthchecks.io ping URLs
+
+Rotate `HC_PING_URL`, `HC_DRILL_URL` or `HC_DRIFT_URL` only after a leak. Someone with a ping URL can send fake green pings or trigger false alerts.
+
+1. In Healthchecks.io, create a replacement check with the same period, grace time and alert integrations.
+2. Update the leaked URL in Infisical: `HC_PING_URL` or `HC_DRILL_URL` in `<app>`, or `HC_DRIFT_URL` in `slipway-infra-plan`. For a self-hosted Infisical check, update your password manager.
+3. Apply the new URL:
+   - For `HC_PING_URL`: reboot `<app>-backup` (as in [A database password](#a-database-password), step 5), then run a manual backup and confirm the new check receives a ping.
+   - For `HC_DRILL_URL`: run the `restore-drill` workflow by hand and confirm the new check receives a ping.
+   - For `HC_DRIFT_URL`: run the `infra` workflow drift job (or wait for the next nightly run) and confirm the new check receives a ping.
+4. Delete the leaked check in Healthchecks.io.

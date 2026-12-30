@@ -14,7 +14,7 @@ Facts to collect:
 
 1. Kamal version pinned in the deploy workflow and in each app.
 2. The kamal-proxy version that `kamal proxy details` reports.
-3. The rotate-by dates in `docs/secret-rotation.md` that fall in the next 30 days.
+3. The rotate-by dates that fall in the next 30 days. Read them from the non-secret expiry ledger in the private infra repo (if one exists) and compare against the intervals in `docs/secret-rotation.md`. Never run `infisical` and never read secret values. If no ledger exists, report rotate-by dates as `Unknown`.
 4. The expiry date of the Cloudflare Origin CA certificate.
 5. The last nightly drift run of the infra workflow and its result.
 6. The last infra apply on `main` and its result. A failed one can mean that a merged server change still waits for its manual run.
@@ -32,4 +32,4 @@ Plan rules:
 - A Postgres minor upgrade reboots `platform-db`, which stops the database of every app on that server. Plan it for a quiet hour, after a fresh dump of each app.
 - A self-hosted Infisical upgrade follows `docs/self-hosted-infisical.md`, section Upgrades.
 
-Stop and ask before any deploy, reboot, restore, payment or data delete.
+Stop and ask before any deploy, rollback, reboot, restore, payment, data delete or live account change.
