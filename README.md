@@ -30,14 +30,14 @@ It is not a hosted PaaS, a web control panel, or a monorepo tool. Each app still
 | **Deploys** | Build once per commit, smoke-test on empty Postgres, sign and verify provenance and SBOM, deploy with Kamal, poll `/version.json` and `/up` |
 | **Rollbacks** | Guarded `kamal rollback` that refuses to cross breaking schema migrations |
 | **Infrastructure** | OpenTofu modules for Hetzner servers, Tailscale ACLs, Cloudflare DNS, TLS, WAF, rate limit, R2 backup buckets, and GitHub rulesets |
-| **Plan guard** | Allowlist check that blocks destructive server or backup plans without a named manual run on the default branch |
+| **Plan guard** | Allowlist check that blocks destructive backup changes outright, and requires a named manual run on the default branch for one server change |
 | **Databases** | One shared Postgres 18 per server with TLS 1.3, `samerole` isolation, and 3 scoped roles per app via `scripts/app-database.sh` |
 | **Backups and drills** | Nightly age-encrypted `pg_dump` to locked R2 buckets in a second account, plus monthly receipt-checked restore drills |
 | **Telemetry** | Shared OpenTelemetry collector shipping host metrics, container stats, app telemetry, and server auth logs |
 | **Secrets** | No long-lived secrets in GitHub. CI trades OIDC tokens for Tailscale and Infisical access, then blanks exported env vars |
 | **Agent skills** | Five read-only skills for preflight, diagnosis, release checks, restore drills, and maintenance |
 
-**Stack:** GitHub Actions, OpenTofu, Kamal, Hetzner Cloud, Cloudflare, Tailscale, Infisical, Postgres 18, OpenTelemetry, age, rclone, and supercronic. All versions and digests are pinned in code.
+**Stack:** GitHub Actions, OpenTofu, Kamal, Hetzner Cloud, Cloudflare, Tailscale, Infisical, Postgres 18, OpenTelemetry, age, rclone, and supercronic. Actions, container images, OpenTofu, Syft, and Kamal gems are pinned in code. Server apt packages (including Docker and Tailscale in `cloud-init.yaml`) are not pinned.
 
 ## How a commit ships
 
@@ -47,14 +47,14 @@ Each push to `main` passes through the same pipeline after your `ci` workflow pa
 flowchart LR
   C["Push to main<br/>after ci"] --> B["Build or reuse<br/>SHA image"]
   B --> S["Smoke test<br/>on empty DB"]
-  S --> P["Push to GHCR<br/>and attest"]
-  P --> V["Verify digest<br/>and labels"]
+  S --> P["Push if new,<br/>attest if enabled"]
+  P --> V["Verify attestations<br/>if enabled"]
   V --> O["Join tailnet<br/>and read secrets"]
   O --> K["kamal deploy<br/>and migrate"]
   K --> U["Drop secrets<br/>poll /up and SHA"]
 ```
 
-With `attest: true` (the default), a second run for the same commit reuses the verified image. With `attest: false`, every run builds again and skips signing.
+With `attest: true` (the default), a second run for the same commit reuses the verified image and skips the push. With `attest: false`, every run builds again and skips signing and verification.
 
 The pre-deploy hook runs migrations as `<db>_owner` in a read-only container with no Linux capabilities. `kamal-proxy` switches traffic after `/up` answers, and the workflow then polls the public `/version.json` and `/up` for HTTP 200.
 
@@ -77,12 +77,12 @@ flowchart TD
   FW --> PX
   CI["CI of app A"] -- "Tailscale SSH as deploy" --> SRV
   ADM["Admin"] -- "Tailscale SSH" --> SRV
-  AGT["Coding agent"] -. "denied" .-> SRV
+  AGT["Coding agent<br/>(tag:agent only)"] -. "denied" .-> SRV
   BA -- "age dump" --> R2[("R2 bucket A")]
   OT -- "telemetry and auth log" --> TEL["Telemetry backend"]
 ```
 
-Pull request plans use read-only tokens. Applies run only on `main` inside the `infra-apply` GitHub environment. When you run a self-hosted Infisical on its own server, servers on the tailnet cannot reach it.
+Pull request plans use read-only tokens. Applies run only on `main` inside the `infra-apply` GitHub environment. An agent on an operator machine still has that machine's access. When you run a self-hosted Infisical on its own server, servers on the tailnet cannot reach it.
 
 ## Know the limits
 
@@ -98,7 +98,7 @@ Pull request plans use read-only tokens. Applies run only on `main` inside the `
 10. Unlocking, resizing, replacing, or deleting a server needs a named manual infra run on the default branch. The plan guard sees one plan only and cannot catch manual edits or forgotten lock rules.
 11. Retiring an app leaves its backup bucket, bucket lock, and lifecycle rule in Cloudflare.
 12. `scripts/pin-slipway.sh` moves pins only. It does not update files that you copied from `templates/`.
-13. Skills in `skills/` are read-only. A person approves every deploy, rollback, restore, reboot, payment, data delete, or live account change.
+13. Skills in `skills/` are read-only. Asking a person before a deploy, rollback, restore, reboot, payment, data delete, or live account change is a rule for agents (`AGENTS.md`), not a pipeline gate. The service caller template deploys by itself after `ci` passes on a push to `main`.
 
 ## Quick start
 
@@ -146,12 +146,13 @@ Start with read-only checks and dry runs.
 | Command | Does |
 | --- | --- |
 | `scripts/check-pins.sh` | Verifies Postgres, Syft, OpenTofu, and action pins agree across files |
-| `tests/docs-links.sh` | Fails on any broken relative link or heading anchor in Markdown |
+| `tests/docs-links.sh` | Checks relative links and heading anchors in Markdown |
 | `scripts/new-app.sh <args>` | Dry-runs service template setup and prints the infra entry (no `--write`) |
 | `scripts/pin-slipway.sh --repo <owner>/<repo> <sha> <target>` | Previews pin updates in a caller repo (no `--write`) |
 | `tests/plan-guard.sh` | Runs the OpenTofu plan-guard unit tests locally |
 | `tests/rollback-guard.sh` | Runs the migration rollback-guard unit tests locally |
-| `tests/e2e/run.sh` | Runs the local end-to-end pass on a throwaway OrbStack machine |
+
+Local end-to-end pass: `tests/e2e/run.sh` creates a throwaway OrbStack machine, Docker containers, images, and a work folder, and leaves them running. Remove them with the `orb delete`, `docker rm`, `docker network rm`, `docker rmi`, and `rm -rf` commands that the script prints ([tests/e2e/README.md](tests/e2e/README.md)).
 
 These commands edit files or change live state. Read their guides and ask the owner before running them against real servers.
 
@@ -178,7 +179,7 @@ Five read-only skills live under `skills/`:
 
 | Path | What is there |
 | --- | --- |
-| `.github/workflows/` | Reusable `deploy`, `rollback`, `restore-drill`, `infra`, and `backup-image` workflows, plus repo CI |
+| `.github/workflows/` | Reusable `deploy`, `rollback`, `restore-drill`, and `infra` workflows, plus `backup-image` and repo CI |
 | `infra/modules/`, `infra/envs/prod/` | OpenTofu modules (server, tailnet, Cloudflare edge, R2 backups, GitHub rules) and example env |
 | `templates/` | Starter files for `service`, `platform`, `infisical`, and `infra-repo` |
 | `images/backup/` | Backup container image (`pg_dump`, `age`, `rclone`, `supercronic`) |
