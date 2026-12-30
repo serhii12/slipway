@@ -14,6 +14,12 @@ servers:
     stop_timeout: 30
     options:
       memory: 512m
+      # Code that takes over the app gets no Linux capabilities, and no setuid
+      # file gives it any. The pre-deploy hook runs this image the same way. An
+      # entrypoint that runs chown or changes the user as root fails here. Set
+      # USER in the Dockerfile instead.
+      cap-drop: ALL
+      security-opt: no-new-privileges:true
 
 # Tailscale SSH: the tailnet identity is the login, so there is no SSH key.
 # CI joins as tag:ci-<app>, which may log in here as deploy and nowhere else.

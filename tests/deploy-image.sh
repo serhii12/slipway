@@ -468,6 +468,44 @@ kamal_says shop "$IMAGE"
 FAKE_REMOTE="sha256:$(printf '%064d' 2)" stops_kamal "the tag moved" 'not the tested'
 pass "Kamal deploys only the service, the image and the digest that this run tested"
 
+# Each form below passes `kamal config` of Kamal 2.13.0, which prints it back as it is.
+accessory() { kamal_says shop "$IMAGE"; printf '  db:\n    host: prod-1\n    %b\n' "$1" >>"$WORK/kamal.yml"; }
+keeps_port() { accessory "$1"; step "$KAMAL" || fail "refused an accessory with $1"; }
+refuses_port() { # refuses_port ACCESSORY-LINES REASON
+  accessory "$1"
+  stops_kamal "an accessory has $1" "The accessory db publishes $2."
+  says 'Bind it to loopback'
+}
+keeps_port 'port: 127.0.0.1:5432:5432'
+keeps_port 'port: "127.0.0.1:53:53/udp"'
+keeps_port 'port: 127.0.0.1::5432'
+keeps_port 'port: 127.0.0.1:8000-8010:8000-8010'
+keeps_port 'port: "[::1]:5432:5432"'
+keeps_port 'port: ""'
+keeps_port 'options:\n      memory: 1g'
+keeps_port 'options:\n      publish: 127.0.0.1:5432:5432'
+keeps_port 'options:\n      publish: ["127.0.0.1:81:81", "[::1]:81:81"]'
+refuses_port 'port: 0.0.0.0:5432:5432' '"0.0.0.0:5432:5432"'
+refuses_port 'port: "[::]:5432:5432"' '"[::]:5432:5432"'
+refuses_port 'port: "[::ffff:0.0.0.0]:5432:5432"' '"[::ffff:0.0.0.0]:5432:5432"'
+refuses_port 'port: 10.0.0.5:5432:5432' '"10.0.0.5:5432:5432"'
+refuses_port 'port: 127.0.0.1:81:81 --publish 0.0.0.0:80:80' '"127.0.0.1:81:81 --publish 0.0.0.0:80:80"'
+refuses_port 'port: "127.0.0.1:81:81\\n0.0.0.0:80:80"' '"127.0.0.1:81:81\n0.0.0.0:80:80"'
+refuses_port 'options:\n      publish: 0.0.0.0:81:81' '"0.0.0.0:81:81"'
+refuses_port 'options:\n      publish: ["127.0.0.1:81:81", "0.0.0.0:82:82"]' '"0.0.0.0:82:82"'
+refuses_port 'options:\n      :publish: 81:81' '"81:81"'
+refuses_port 'options:\n      publish-all: true' '"--publish-all"'
+refuses_port 'options:\n      publish=0.0.0.0:81:81: true' '"--publish=0.0.0.0:81:81"'
+# Kamal 2.13.0 refuses these itself. The step must not depend on that.
+refuses_port 'port: 5432' '"5432"'
+refuses_port 'port: 5432:5432' '"5432:5432"'
+# Every bad port shows, not only the first one.
+accessory 'port: 0.0.0.0:1:1\n  cache:\n    port: 0.0.0.0:2:2'
+stops_kamal "two accessories have a public port" 'The accessory db publishes "0.0.0.0:1:1".'
+says 'The accessory cache publishes "0.0.0.0:2:2".'
+pass "an accessory port that is not on loopback stops the deploy"
+
+kamal_says shop "$IMAGE"
 sed 's/^migrate_command=.*/migrate_command="migrate up"/' "$HOOK" >"$WORK/hook"
 hook() { (cd "$WORK" && HOME="$WORK/home" PATH="$WORK/bin:$PATH" KAMAL_VERSION="$SHA" MIGRATE_DATABASE_URL=x bash "$WORK/hook") >"$WORK/out" 2>&1; }
 mkdir -p "$WORK/home"

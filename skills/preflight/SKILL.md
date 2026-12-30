@@ -23,6 +23,7 @@ Report each item as pass, fail or unknown, with the file and line or the command
 11. `curl -fsS https://<host>/up` fails or answers. Record which. A new app has no answer yet, so its first deploy is a manual run with `first_deploy` set to `true` and `sha` set to a commit that passed `ci`. `deploy.yml` still has `first_deploy: ${{ inputs.first_deploy || false }}`.
 12. `rollback.yml` sets `migrations_dir` to a folder that exists, relative to `app_dir`, and sets `host`.
 13. The repo has a workflow with the name `ci` that runs on each push to the default branch. The deploy waits for it.
+14. No accessory in `config/deploy.yml` publishes a port outside loopback. Each `port`, and each `publish` under `options`, starts with `127.0.0.1:` or `[::1]:` and holds one address and port mapping only. No `publish-all` is there. An accessory without a port is the normal case, because other containers reach it on the `kamal` network. The deploy checks this too, but it does not boot accessories, so check it before the first `kamal accessory boot`. Ports 80 and 443 belong to kamal-proxy, which is not an accessory. If ERB writes a port, report unknown.
 
 Separate what the files declare from what you observed and from what is unknown.
 

@@ -626,7 +626,7 @@ jobs:
         run: |
           # Only Kamal knows what it will deploy, after ERB, merges and defaults.
           # Its config can hold clear values of the app, so the log gets two
-          # fields. The pre-deploy hook asks Kamal in the same way.
+          # fields and a refused port. The pre-deploy hook asks Kamal in the same way.
           config="$(bundle exec kamal config --version="$DEPLOY_SHA")"
           resolved="$(ruby -ryaml -rdate -e '
             c = YAML.safe_load(STDIN.read, permitted_classes: [Symbol, Date, Time], aliases: true)
@@ -634,6 +634,31 @@ jobs:
           ' <<<"$config")"
           if [ "$resolved" != "$APP-$DEPLOY_SHA from $IMAGE" ]; then
             echo "::error::Kamal would deploy ${resolved//$'\n'/ }, but this run tested $APP-$DEPLOY_SHA from $IMAGE. Check service, image and registry.server in config/deploy.yml."
+            exit 1
+          fi
+          # Docker publishes past the firewall of the server itself, so only the
+          # Hetzner firewall would stand between such a port and the internet.
+          # Kamal asks for an address but takes 0.0.0.0 too. It puts the port in
+          # a shell command as it is, so the whole text must match. A YAML key
+          # can be a symbol, and every option with publish in its name opens a port.
+          open_ports="$(ruby -ryaml -rdate -e '
+            c = YAML.safe_load(STDIN.read, permitted_classes: [Symbol, Date, Time], aliases: true)
+            (c[:accessories] || {}).each do |name, accessory|
+              ports = [accessory["port"]]
+              (accessory["options"] || {}).each do |key, value|
+                next unless key.to_s.include?("publish")
+                ports += key.to_s == "publish" ? Array(value) : ["--#{key}"]
+              end
+              ports.map(&:to_s).each do |port|
+                next if port.strip.empty? || port.match?(/\A(127\.0\.0\.1|\[::1\]):[0-9-]*:[0-9-]+(\/[a-z]+)?\z/)
+                puts "#{name} publishes #{port.inspect}"
+              end
+            end
+          ' <<<"$config")"
+          if [ -n "$open_ports" ]; then
+            while IFS= read -r line; do
+              echo "::error::The accessory $line. Bind it to loopback in config/deploy.yml, as in 127.0.0.1:<port>:<port>, then run kamal accessory reboot. Without a port, other containers still reach it on the kamal network."
+            done <<<"$open_ports"
             exit 1
           fi
           # Kamal pulls by tag. Stop if the tag no longer names the digest
