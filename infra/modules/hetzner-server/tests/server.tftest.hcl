@@ -38,6 +38,73 @@ run "first_boot" {
   }
 }
 
+# Rules and ranges are sets in the provider, so their order says nothing. An extra
+# rule, such as SSH or a web port for everyone, fails the same assert.
+run "the_firewall_opens_only_the_web_ports_to_cloudflare" {
+  command = apply
+
+  assert {
+    condition = toset([for r in hcloud_firewall.web.rule : "${r.direction} ${r.protocol} ${r.port} ${join(",", sort(r.source_ips))}"]) == toset([
+      "in tcp 80 192.0.2.0/24,2001:db8::/32",
+      "in tcp 443 192.0.2.0/24,2001:db8::/32",
+      "in udp 41641 0.0.0.0/0,::/0",
+    ])
+    error_message = "The firewall does not hold exactly these rules: TCP 80 and 443 from Cloudflare, and UDP 41641 from everywhere."
+  }
+  # The exact set above covers these two. They name the rule that broke.
+  assert {
+    condition     = alltrue([for r in hcloud_firewall.web.rule : r.port != "22"])
+    error_message = "The firewall opens port 22. SSH goes over the tailnet only."
+  }
+  assert {
+    condition     = alltrue([for r in hcloud_firewall.web.rule : length(setintersection(r.source_ips, ["0.0.0.0/0", "::/0"])) == 0 if r.protocol == "tcp"])
+    error_message = "The firewall opens a TCP port to the whole internet."
+  }
+  assert {
+    condition     = hcloud_server.this.firewall_ids == toset([tonumber(hcloud_firewall.web.id)])
+    error_message = "The server does not have this firewall and only this one."
+  }
+}
+
+run "no_direct_tailscale_paths_means_no_udp_rule" {
+  command = apply
+  variables {
+    allow_tailscale_direct = false
+  }
+
+  assert {
+    condition = toset([for r in hcloud_firewall.web.rule : "${r.direction} ${r.protocol} ${r.port} ${join(",", sort(r.source_ips))}"]) == toset([
+      "in tcp 80 192.0.2.0/24,2001:db8::/32",
+      "in tcp 443 192.0.2.0/24,2001:db8::/32",
+    ])
+    error_message = "Without allow_tailscale_direct, the firewall must hold the two web rules alone."
+  }
+}
+
+# sshd keeps the first value it reads, so the file name counts as much as the lines.
+run "sshd_takes_no_password_and_no_root" {
+  command = apply
+
+  assert {
+    condition = [for f in yamldecode(hcloud_server.this.user_data).write_files : f.content if startswith(f.path, "/etc/ssh/")] == [join("\n", [
+      "PermitRootLogin no",
+      "PasswordAuthentication no",
+      "KbdInteractiveAuthentication no",
+      "AllowUsers deploy",
+      "",
+    ])]
+    error_message = "The sshd drop-in does not hold exactly the four lines that lock down OpenSSH."
+  }
+  assert {
+    condition     = [for f in yamldecode(hcloud_server.this.user_data).write_files : f.path if startswith(f.path, "/etc/ssh/")] == ["/etc/ssh/sshd_config.d/00-slipway.conf"]
+    error_message = "The sshd drop-in no longer sorts before 50-cloud-init.conf, or another file joins it."
+  }
+  assert {
+    condition     = yamldecode(hcloud_server.this.user_data).ssh_pwauth == false && yamldecode(hcloud_server.this.user_data).disable_root == true
+    error_message = "cloud-init itself would allow a password or the root login."
+  }
+}
+
 run "a_rotated_operator_key_leaves_the_server_alone" {
   command = plan
   variables {
