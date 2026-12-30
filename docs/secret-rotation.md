@@ -110,6 +110,8 @@ These values start the self-hosted Infisical server (`templates/infisical/.kamal
 
 The app's open connections keep working after a password change, because Postgres checks the password only when a connection opens. New connections fail from step 3 until the app has the new URL in step 4. Keep the steps close together.
 
+Before step 1, read the live SHA of the app from `https://<app host>/version.json`. Step 4 needs it.
+
 1. Create a new password: `openssl rand -hex 32`.
 2. Update the URL in the Infisical project `<app>`: `DATABASE_URL`, `MIGRATE_DATABASE_URL` or `BACKUP_DATABASE_URL`.
 3. From a Slipway checkout on the tailnet, set the passwords on the server. The script sets all three from the URLs, so the unchanged ones stay the same. If the app has its own `--statement-timeout`, `--idle-in-transaction-timeout` or `--connection-limit`, pass the same flags here. A run without them sets the defaults again.
@@ -118,7 +120,7 @@ The app's open connections keep working after a password change, because Postgre
    DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>
    ```
 
-4. Re-run the last deploy workflow. The app reads the new URL. With `attest: true`, the run verifies the image of that commit and deploys it without a build. With `attest: false`, it builds the commit again, so the tag gets a new digest.
+4. Run the `deploy` workflow by hand on `main` with `sha` set to the live SHA. Do not re-run an old workflow run. The deploy skips a commit that is older than the live one, and then the app keeps the old URL. The app reads the new URL at this deploy. With `attest: true`, the run verifies the image of that commit and deploys it without a build. With `attest: false`, it builds the commit again, so the tag gets a new digest.
 5. From the app repo, reboot the backup accessory. Accessories read new env only on reboot. Kamal logs in to GHCR first, so give it a token with `read:packages`, then log out.
 
    ```sh
@@ -270,7 +272,7 @@ Rotate `HC_PING_URL`, `HC_DRILL_URL` or `HC_DRIFT_URL` only after a leak. Someon
 WARNING: Rebooting a backup accessory is a change on a live server. Stop and ask the owner first.
 
 1. In Healthchecks.io, create a new check with the same period, grace time and alert channels.
-2. Update the leaked URL in Infisical. Change `HC_PING_URL` or `HC_DRILL_URL` in `<app>`, or `HC_DRIFT_URL` in `slipway-infra-plan`. For a self-hosted Infisical, update your password manager instead.
+2. Update the leaked URL in Infisical. Change `HC_PING_URL` or `HC_DRILL_URL` in `<app>`, or `HC_DRIFT_URL` in `slipway-infra-plan`. The ping URLs of the backup of a self-hosted Infisical itself are not in Infisical. Update those in your password manager.
 3. Apply the new URL and confirm the new check gets a ping:
    - For `HC_PING_URL`: reboot `<app>-backup` (as in [A database password](#a-database-password), step 5) or `infisical-backup` from `infisical/`. Then run a manual backup and confirm the new check gets the ping.
    - For `HC_DRILL_URL`: reboot `<app>-backup` or `infisical-backup` first, because the container reads both URLs from its env at boot. Then run the app's `restore-drill` workflow, or the manual Infisical drill ([self-hosted-infisical.md](self-hosted-infisical.md#drill-the-infisical-backup)). Confirm the new check gets the ping.

@@ -30,7 +30,7 @@ It is not a hosted PaaS, a web control panel, or a monorepo tool. Each app still
 | **Deploys** | Build once per commit, smoke-test on empty Postgres, sign and verify provenance and SBOM, deploy with Kamal, poll `/version.json` and `/up` |
 | **Rollbacks** | Guarded `kamal rollback` that refuses to cross breaking schema migrations |
 | **Infrastructure** | OpenTofu modules for Hetzner servers, Tailscale ACLs, Cloudflare DNS, TLS, WAF, rate limit, R2 backup buckets, and GitHub rulesets |
-| **Plan guard** | Allowlist check that blocks destructive backup changes outright, and requires a named manual run on the default branch for one server change |
+| **Plan guard** | Allowlist check that refuses a plan that deletes or replaces a protected R2 backup resource or weakens its lock, and requires a named manual run on the default branch for one server change |
 | **Databases** | One shared Postgres 18 per server with TLS 1.3, `samerole` isolation, and 3 scoped roles per app via `scripts/app-database.sh` |
 | **Backups and drills** | Nightly age-encrypted `pg_dump` to locked R2 buckets in a second account, plus monthly receipt-checked restore drills |
 | **Telemetry** | Shared OpenTelemetry collector shipping host metrics, container stats, app telemetry, and server auth logs |
