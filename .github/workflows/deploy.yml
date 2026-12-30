@@ -626,7 +626,8 @@ jobs:
         run: |
           # Only Kamal knows what it will deploy, after ERB, merges and defaults.
           # Its config can hold clear values of the app, so the log gets two
-          # fields and a refused port. The pre-deploy hook asks Kamal in the same way.
+          # fields and a refused port, network or option. The pre-deploy hook asks
+          # Kamal in the same way.
           config="$(bundle exec kamal config --version="$DEPLOY_SHA")"
           resolved="$(ruby -ryaml -rdate -e '
             c = YAML.safe_load(STDIN.read, permitted_classes: [Symbol, Date, Time], aliases: true)
@@ -638,27 +639,55 @@ jobs:
           fi
           # Docker publishes past the firewall of the server itself, so only the
           # Hetzner firewall would stand between such a port and the internet.
-          # Kamal asks for an address but takes 0.0.0.0 too. It puts the port in
-          # a shell command as it is, so the whole text must match. A YAML key
-          # can be a symbol, and every option with publish in its name opens a port.
-          open_ports="$(ruby -ryaml -rdate -e '
+          # Kamal asks for an address but takes 0.0.0.0 too. It puts the port, the
+          # network and the name of an option in a shell command as they are, so
+          # the whole text must match. It quotes the value of an option, but an
+          # option without a value takes the next name as its own, and then Docker
+          # reads the next value as a flag. A shell also fills in ${...}, so that
+          # value is unknown here. A YAML key can be a symbol. An IPv4 address
+          # inside an IPv6 one counts as not loopback, because tools disagree on it.
+          # An option can hold a password, so the log gets only the start of its name.
+          refused="$(ruby -ryaml -rdate -ripaddr -e '
             c = YAML.safe_load(STDIN.read, permitted_classes: [Symbol, Date, Time], aliases: true)
+            loopback = lambda do |port|
+              m = port.match(/\A(?:(\d+\.\d+\.\d+\.\d+)|\[([\h:]+)\]):[0-9-]*:[0-9-]+(?:\/(?:tcp|udp|sctp))?\z/i)
+              next false unless m
+              m[1] ? IPAddr.new("127.0.0.0/8").include?(IPAddr.new(m[1])) : IPAddr.new(m[2]).to_i == 1
+            rescue IPAddr::Error
+              false
+            end
             (c[:accessories] || {}).each do |name, accessory|
               ports = [accessory["port"]]
+              networks = [accessory["network"] || "kamal"]
+              options = []
               (accessory["options"] || {}).each do |key, value|
-                next unless key.to_s.include?("publish")
-                ports += key.to_s == "publish" ? Array(value) : ["--#{key}"]
+                key = key.to_s
+                values = value.is_a?(Enumerable) ? value.to_a : [value]
+                if key.include?("publish")
+                  ports += key == "publish" ? values : ["--#{key}"]
+                elsif %w[network net].include?(key)
+                  networks += values.map { |v| v == true ? "" : v }
+                elsif !key.match?(/\A[a-z0-9][a-z0-9-]*\z/)
+                  options << key
+                else
+                  options += values.map(&:to_s).grep(/\A(?:-(?!\d+\z)|\$\{)/).map { key }
+                end
               end
               ports.map(&:to_s).each do |port|
-                next if port.strip.empty? || port.match?(/\A(127\.0\.0\.1|\[::1\]):[0-9-]*:[0-9-]+(\/[a-z]+)?\z/)
-                puts "#{name} publishes #{port.inspect}"
+                next if port.strip.empty? || loopback.call(port)
+                puts "The accessory #{name} publishes #{port.inspect}. Bind it to loopback in config/deploy.yml, as in 127.0.0.1:<port>:<port>, then run kamal accessory reboot. Without a port, other containers still reach it on the kamal network."
+              end
+              networks.map(&:to_s).each do |network|
+                next if network.match?(/\A[a-z0-9][a-z0-9_.-]*\z/i) && !network.casecmp?("host")
+                puts "The accessory #{name} uses the network #{network.inspect}. Host networking opens every port of the accessory on all addresses of the server. Remove the network from config/deploy.yml, or write the plain name of a Docker network, then run kamal accessory reboot."
+              end
+              options.each do |option|
+                puts "The accessory #{name} has the option #{option[/\A[\w-]*/].inspect} with a name or a value that can carry a second Docker flag. Write each flag as an option of its own in config/deploy.yml. Its name holds only a-z, 0-9 and dashes. Its value does not start with a dash or with a shell variable."
               end
             end
           ' <<<"$config")"
-          if [ -n "$open_ports" ]; then
-            while IFS= read -r line; do
-              echo "::error::The accessory $line. Bind it to loopback in config/deploy.yml, as in 127.0.0.1:<port>:<port>, then run kamal accessory reboot. Without a port, other containers still reach it on the kamal network."
-            done <<<"$open_ports"
+          if [ -n "$refused" ]; then
+            while IFS= read -r line; do echo "::error::$line"; done <<<"$refused"
             exit 1
           fi
           # Kamal pulls by tag. Stop if the tag no longer names the digest

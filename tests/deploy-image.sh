@@ -476,6 +476,12 @@ refuses_port() { # refuses_port ACCESSORY-LINES REASON
   stops_kamal "an accessory has $1" "The accessory db publishes $2."
   says 'Bind it to loopback'
 }
+refuses_network() { accessory "$1"; stops_kamal "an accessory has $1" "The accessory db uses the network $2."; }
+refuses_option() { # refuses_option ACCESSORY-LINES NAME
+  accessory "$1"
+  stops_kamal "an accessory has $1" "The accessory db has the option \"$2\" with a name or a value"
+  if grep -qE '0\.0\.0\.0|-P|hunter2' "$WORK/out"; then fail "the log shows more than the name of the option"; fi
+}
 keeps_port 'port: 127.0.0.1:5432:5432'
 keeps_port 'port: "127.0.0.1:53:53/udp"'
 keeps_port 'port: 127.0.0.1::5432'
@@ -485,10 +491,26 @@ keeps_port 'port: ""'
 keeps_port 'options:\n      memory: 1g'
 keeps_port 'options:\n      publish: 127.0.0.1:5432:5432'
 keeps_port 'options:\n      publish: ["127.0.0.1:81:81", "[::1]:81:81"]'
+keeps_port 'port: "[0:0:0:0:0:0:0:1]::8080"'
+keeps_port 'port: 127.0.0.2:5432:5432'
+keeps_port 'port: 127.0.0.1:5432:5432/TCP'
+keeps_port 'port: "127.0.0.1:53:53/Udp"'
+keeps_port 'port: "[::1]:53:53/SCTP"'
 refuses_port 'port: 0.0.0.0:5432:5432' '"0.0.0.0:5432:5432"'
 refuses_port 'port: "[::]:5432:5432"' '"[::]:5432:5432"'
 refuses_port 'port: "[::ffff:0.0.0.0]:5432:5432"' '"[::ffff:0.0.0.0]:5432:5432"'
 refuses_port 'port: 10.0.0.5:5432:5432' '"10.0.0.5:5432:5432"'
+# Docker takes the first two for loopback. The step cannot be sure that every tool does.
+refuses_port 'port: "[::ffff:127.0.0.1]:5432:5432"' '"[::ffff:127.0.0.1]:5432:5432"'
+refuses_port 'port: "[::ffff:7f00:1]:5432:5432"' '"[::ffff:7f00:1]:5432:5432"'
+refuses_port 'port: "[::1%lo]:5432:5432"' '"[::1%lo]:5432:5432"'
+refuses_port 'port: "[::2]:5432:5432"' '"[::2]:5432:5432"'
+refuses_port 'port: "[1::1::1]:5432:5432"' '"[1::1::1]:5432:5432"'
+refuses_port 'port: 128.0.0.1:5432:5432' '"128.0.0.1:5432:5432"'
+refuses_port 'port: 127.0.0.010:5432:5432' '"127.0.0.010:5432:5432"'
+refuses_port 'port: 127.0.0.1/0:5432:5432' '"127.0.0.1/0:5432:5432"'
+refuses_port 'port: 127.0.0.1:5432:5432/tcp -P' '"127.0.0.1:5432:5432/tcp -P"'
+refuses_port 'port: 127.0.0.1:5432:5432/icmp' '"127.0.0.1:5432:5432/icmp"'
 refuses_port 'port: 127.0.0.1:81:81 --publish 0.0.0.0:80:80' '"127.0.0.1:81:81 --publish 0.0.0.0:80:80"'
 refuses_port 'port: "127.0.0.1:81:81\\n0.0.0.0:80:80"' '"127.0.0.1:81:81\n0.0.0.0:80:80"'
 refuses_port 'options:\n      publish: 0.0.0.0:81:81' '"0.0.0.0:81:81"'
@@ -504,6 +526,35 @@ accessory 'port: 0.0.0.0:1:1\n  cache:\n    port: 0.0.0.0:2:2'
 stops_kamal "two accessories have a public port" 'The accessory db publishes "0.0.0.0:1:1".'
 says 'The accessory cache publishes "0.0.0.0:2:2".'
 pass "an accessory port that is not on loopback stops the deploy"
+
+keeps_port 'network: kamal'
+keeps_port 'network: shop_net.1'
+keeps_port 'options:\n      network: shop-net\n      network-alias: db'
+refuses_network 'network: host' '"host"'
+refuses_network 'network: kamal -p 0.0.0.0:81:81' '"kamal -p 0.0.0.0:81:81"'
+refuses_network 'network: "container:web"' '"container:web"'
+refuses_network 'network: ""' '""'
+refuses_network 'options:\n      network: host' '"host"'
+refuses_network 'options:\n      net: host' '"host"'
+refuses_network 'options:\n      :network: [shop-net, host]' '"host"'
+refuses_network 'options:\n      network: name=host' '"name=host"'
+# shellcheck disable=SC2016 # The shell of the server would fill this in.
+refuses_network 'options:\n      network: "${X:-host}"' '"${X:-host}"'
+refuses_network 'options:\n      network: true' '""'
+pass "an accessory on the host network, or on one with an unclear name, stops the deploy"
+
+keeps_port 'options:\n      memory: 1g\n      memory-swap: -1\n      init: true\n      cap-add: [CHOWN, SETUID]\n      health-cmd: pg_isready -U postgres'
+refuses_option 'options:\n      memory=128m -p 0.0.0.0:5432:5432: true' memory
+refuses_option 'options:\n      memory=128m -P: true' memory
+refuses_option 'options:\n      :memory=128m -P: true' memory
+refuses_option 'options:\n      "init\\n-P": true' init
+refuses_option 'options:\n      env=PASSWORD=hunter2: true' env
+# Kamal quotes these values. Docker 29 still opens the port, because --label takes --memory.
+refuses_option 'options:\n      label: true\n      memory: "-P"' memory
+refuses_option 'options:\n      label: true\n      memory: ["--publish=0.0.0.0:81:81"]' memory
+# shellcheck disable=SC2016 # The shell of the server would fill this in.
+refuses_option 'options:\n      label: true\n      memory: "${X:--P}"' memory
+pass "an accessory option that can carry a second Docker flag stops the deploy"
 
 kamal_says shop "$IMAGE"
 sed 's/^migrate_command=.*/migrate_command="migrate up"/' "$HOOK" >"$WORK/hook"
