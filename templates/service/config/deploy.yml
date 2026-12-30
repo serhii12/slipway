@@ -62,8 +62,8 @@ env:
     - DATABASE_URL
 
 # The database itself is in the server's platform service. scripts/app-database.sh
-# makes it. kamal deploy does not boot or update accessories. README, "Adopt
-# Slipway", boots this one once.
+# makes it. kamal deploy does not boot or update accessories. docs/add-an-app.md
+# (step 17) boots this one once.
 accessories:
   backup:
     # pin-slipway.sh writes the SHA and digest.

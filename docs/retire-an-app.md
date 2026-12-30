@@ -41,7 +41,7 @@ No step here has run against a live account yet. Each step that changes somethin
 ### Turn the CI on again
 
 1. Fix the cause in the service repo.
-2. Make the Infisical identities again, as in the README, "Adopt Slipway in a new service", steps 10 and 11. Put their new IDs in the variables `INFISICAL_IDENTITY_ID` and `INFISICAL_DRILL_IDENTITY_ID` of the service repo.
+2. Make the Infisical identities again, as in [add-an-app.md](add-an-app.md), steps 10 and 11. Put their new IDs in the variables `INFISICAL_IDENTITY_ID` and `INFISICAL_DRILL_IDENTITY_ID` of the service repo.
 3. Set `"ci_enabled": true` and merge. OpenTofu makes a new Tailscale identity.
 4. Copy the new `ts_client_ids` and `ts_audiences` values from the apply log into the variables `TS_CLIENT_ID` and `TS_AUDIENCE` of the service repo.
 5. Turn GitHub Actions on again. Run the deploy workflow, then the restore drill.
@@ -106,7 +106,7 @@ The bucket still exists, so OpenTofu cannot create it. Import it first. The Clou
 2. Read the plan. It must import the bucket and create its lock and its lifecycle rule. If it wants to create or replace the bucket, stop. Compare the new lock with the one on the bucket in Cloudflare. The plan guard cannot do that, because the plan does not show a lock that OpenTofu forgot earlier. If the lock on the bucket is longer, raise `lock_days` first.
 3. Merge it. The normal apply does it, with no input. Not run live.
 4. Remove the `import` block in the next pull request.
-5. Make a new R2 token with Object Read & Write on the bucket `<prefix>-<app>` only. Put both `RCLONE_CONFIG_R2_*` values in the Infisical project `<app>`. Make the two Infisical identities again, as in README steps 10 and 11. Not run live.
+5. Make a new R2 token with Object Read & Write on the bucket `<prefix>-<app>` only. Put both `RCLONE_CONFIG_R2_*` values in the Infisical project `<app>`. Make the two Infisical identities again, as in [add-an-app.md](add-an-app.md) steps 10 and 11. Not run live.
 6. In the service repo, turn GitHub Actions on again. The retirement turned it off, and nothing else turns it on. Not run live.
 
    ```sh
@@ -115,7 +115,7 @@ The bucket still exists, so OpenTofu cannot create it. Import it first. The Clou
 
    Then compare the allowed actions in the repo settings with those of another service repo.
 
-7. From the app repo, on a machine on the tailnet, reboot the backup accessory. It reads the new token only on reboot. `kamal accessory boot` skips a container that exists, so it does not help here. Kamal logs in to GHCR on the server first, so `gh` needs the `read:packages` scope, as in README step 17. If the server was replaced since the retirement, the app's database is gone. Then do README step 16 before this step, and restore the last dump after it, as in [restore.md](restore.md#if-the-whole-server-is-gone). Not run live.
+7. From the app repo, on a machine on the tailnet, reboot the backup accessory. It reads the new token only on reboot. `kamal accessory boot` skips a container that exists, so it does not help here. Kamal logs in to GHCR on the server first, so `gh` needs the `read:packages` scope, as in [add-an-app.md](add-an-app.md) step 17. If the server was replaced since the retirement, the app's database is gone. Then do [add-an-app.md](add-an-app.md) step 16 before this step, and restore the last dump after it, as in [restore.md](restore.md#if-the-whole-server-is-gone). Not run live.
 
    ```sh
    export KAMAL_REGISTRY_PASSWORD="$(gh auth token)"
@@ -130,9 +130,9 @@ The bucket still exists, so OpenTofu cannot create it. Import it first. The Clou
    ssh deploy@<server> "docker exec <app>-backup sh -c 'rclone lsf --use-server-modtime --format tp --include \"*.dump.age\" \"r2:\$R2_BUCKET/<app>/\"'" | sort | tail -n 5
    ```
 
-   If no dump was left to restore, the database has no migrations table yet, and the backup fails. Then do this step after the first deploy, README steps 18 and 19.
+   If no dump was left to restore, the database has no migrations table yet, and the backup fails. Then do this step after the first deploy, [add-an-app.md](add-an-app.md) steps 18 and 19.
 
    The backup check in Healthchecks.io must show a ping from this run. If the run failed or the ping is missing, stop. The app has no working backup.
 
 9. Resume the app's checks in Healthchecks.io and UptimeRobot. The retirement paused them. UptimeRobot reports the app as down until the first deploy is live. Only now is the backup monitoring restored. Not run live.
-10. Go on with the README, "Adopt Slipway in a new service", from step 13, the GitHub variables. Skip steps 16 and 17. The retirement kept the app's database, and step 7 above did the backup accessory. Finish steps 6 and 9 above before the first deploy, steps 18 and 19.
+10. Go on with [add-an-app.md](add-an-app.md), from step 13, the GitHub variables. Skip steps 16 and 17. The retirement kept the app's database, and step 7 above did the backup accessory. Finish steps 6 and 9 above before the first deploy, steps 18 and 19.

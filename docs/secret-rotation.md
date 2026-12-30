@@ -28,7 +28,7 @@ Only the app's deploy identity can read this project.
 | `RCLONE_CONFIG_R2_ACCESS_KEY_ID`, `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` | platform owner | object read and write on the bucket `<prefix>-<app>` only | 90 days after creation |
 | `HC_PING_URL`, `HC_DRILL_URL` | app owner | one Healthchecks.io check each | only after a leak |
 
-Each URL is `postgres://<role>:<password>@platform-db:5432/<db>?sslmode=require`. `<db>` is the app name with dashes changed to underscores. Each password is at least 24 characters from `A-Z a-z 0-9 . _ ~ -`. `openssl rand -hex 32` makes one. An app that uses node-postgres also needs `uselibpqcompat=true` in the first two URLs, as the [README](../README.md#adopt-slipway-in-a-new-service) tells in step 8. `scripts/app-database.sh` refuses other characters, because they would need escaping.
+Each URL is `postgres://<role>:<password>@platform-db:5432/<db>?sslmode=require`. `<db>` is the app name with dashes changed to underscores. Each password is at least 24 characters from `A-Z a-z 0-9 . _ ~ -`. `openssl rand -hex 32` makes one. An app that uses node-postgres also needs `uselibpqcompat=true` in the first two URLs, as [add-an-app.md](add-an-app.md) tells in step 8. `scripts/app-database.sh` refuses other characters, because they would need escaping.
 
 ## Platform service secrets, Infisical project `slipway-platform`
 
