@@ -116,6 +116,9 @@ jobs:
             -v "$PWD/templates/platform/otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro" \
             -e OTEL_BACKEND_USER=u -e OTEL_BACKEND_TOKEN=t -e OTEL_BACKEND_ENDPOINT=https://otlp.example.com \
             "$image" validate --config=/etc/otelcol-contrib/config.yaml
+      # A valid config can still send a typed password to the backend.
+      - name: collector-auth-log
+        run: tests/collector-auth-log.sh
 
   script-tests:
     runs-on: ubuntu-24.04

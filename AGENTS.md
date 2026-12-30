@@ -54,6 +54,7 @@ tests/plan-guard.sh
 tests/output-summary.sh
 tests/docs-links.sh
 tests/cloudflare-ips.sh
+tests/collector-auth-log.sh
 tests/pin-slipway.sh
 tests/new-app.sh
 tests/rollback-guard.sh
@@ -65,6 +66,8 @@ gitleaks git --redact .
 ```
 
 `tests/backup-restore.sh` needs Docker. It starts its own shared Postgres, scratch Postgres and network, and removes them at the end.
+
+`tests/collector-auth-log.sh` needs Docker, yq 4 and jq. It starts the pinned collector image without a network and removes the container at the end.
 
 `tests/deploy-image.sh` needs Docker, yq 4, jq, curl, ruby and python3. It starts its own registry and removes it at the end.
 
