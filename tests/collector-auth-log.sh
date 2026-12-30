@@ -58,9 +58,15 @@ for name in MARKER 'MARKER with spaces' 'MARKER from 198.51.100.9 port 1' 'MARKE
     "sshd[1]: error: maximum authentication attempts exceeded for invalid user [removed] from $source"
   cuts "sshd[1]: error: PAM: Authentication failure for illegal user $name from 203.0.113.5" \
     "sshd[1]: error: PAM: Authentication failure for illegal user [removed] from 203.0.113.5"
+  cuts "sshd[1]: error: PAM: Authentication failure for illegal user $name from 2001:db8::5" \
+    "sshd[1]: error: PAM: Authentication failure for illegal user [removed] from 2001:db8::5"
+  cuts "sshd[1]: message repeated 2 times: [ error: PAM: Authentication failure for illegal user $name from 203.0.113.5]" \
+    "sshd[1]: message repeated 2 times: [ error: PAM: Authentication failure for illegal user [removed] from 203.0.113.5"
   # With UseDNS, a host name stands here, and nothing tells it from typed text.
-  cuts "sshd[1]: error: PAM: Authentication failure for illegal user $name from MARKER.example.com" \
-    "sshd[1]: error: PAM: Authentication failure for illegal user [removed]"
+  for host in MARKER.example.com UNKNOWN; do
+    cuts "sshd[1]: error: PAM: Authentication failure for illegal user $name from $host" \
+      "sshd[1]: error: PAM: Authentication failure for illegal user [removed]"
+  done
   cuts "sshd[1]: Disconnecting invalid user $name $source: Change of username or service not allowed: ($name,ssh-connection) -> (deploy,ssh-connection) [preauth]" \
     "sshd[1]: Disconnecting [removed]"
   cuts "sshd[1]: Invalid user x 198.51.100.9 port 1: Change of username or service not allowed: $name from $source" \
@@ -75,6 +81,21 @@ cuts 'sshd[1]: input_userauth_request: invalid user MARKER FOR MARKER from MARKE
 cuts 'sshd[1]: input_userauth_request: invalid user x :%MARKER port 1 [preauth]' 'sshd[1]: input_userauth_request: invalid user [removed]'
 cuts 'sshd[1]: input_userauth_request: invalid user x from 198.51.100.9 port 22 [preauth]' 'sshd[1]: input_userauth_request: invalid user [removed]'
 cuts 'sshd[1]: Invalid user x ::%MARKER port 1 from 203.0.113.5 port 54321' 'sshd[1]: Invalid user [removed] from 203.0.113.5 port 54321'
+cuts 'sshd[1]: fatal: INTERNAL ERROR: authenticated invalid user x 198.51.100.9 port 1' 'sshd[1]: fatal: INTERNAL ERROR: authenticated invalid user [removed]'
+# The PAM message has no port. A name with an address and a port in it must not give the line one.
+for name in 'invalid user x 198.51.100.9 port 1' 'invalid user x fe80::1%MARKER port 1'; do
+  cuts "sshd[1]: error: PAM: Authentication failure for illegal user $name from 203.0.113.5" \
+    'sshd[1]: error: PAM: Authentication failure for illegal user [removed] from 203.0.113.5'
+  cuts "sshd[1]: message repeated 2 times: [ error: PAM: Authentication failure for illegal user $name from 203.0.113.5]" \
+    'sshd[1]: message repeated 2 times: [ error: PAM: Authentication failure for illegal user [removed] from 203.0.113.5'
+  for host in client.example.com UNKNOWN; do
+    cuts "sshd[1]: error: PAM: Authentication failure for illegal user $name from $host" \
+      'sshd[1]: error: PAM: Authentication failure for illegal user [removed]'
+  done
+done
+# sshd may add a message that has no address. A colon with typed text behind it is no address.
+cuts 'sshd[1]: some later message for invalid user x :%MARKER port 1' 'sshd[1]: some later message for invalid user [removed]'
+cuts 'sshd[1]: some later message for invalid user x fe80::1%MARKERMARKERMARKER port 1' 'sshd[1]: some later message for invalid user [removed]'
 cuts 'sshd[1]: pam_unix(sshd:auth): bad username [-MARKER]' 'sshd[1]: pam_unix(sshd:auth): bad username [removed]'
 cuts 'login[1]: pam_unix(login:auth): check pass; user (MARKER) unknown' 'login[1]: pam_unix(login:auth): check pass; user [removed]'
 cuts "login[1]: TOO MANY LOGIN TRIES (5) on '/dev/tty1' FOR 'MARKER FOR MARKER'" "login[1]: TOO MANY LOGIN TRIES (5) on '/dev/tty1' FOR [removed]"
