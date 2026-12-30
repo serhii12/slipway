@@ -331,8 +331,11 @@ jobs:
             echo "::error::Cloudflare's list $1 has a line that is not an IP range of its kind. Nothing was compared."
             exit 1
           }
+          # The pattern bounds each side of :: alone. An address with :: has 7
+          # groups at most, because :: stands for one group at least.
+          too_long() { awk -F/ '$1 ~ /::/ && gsub(/[0-9a-fA-F]+/, "&", $1) > 7 { found = 1 } END { exit !found }'; }
           if grep -qviE "$ipv4" <<<"$v4"; then malformed ips-v4; fi
-          if grep -qviE "$ipv6" <<<"$v6"; then malformed ips-v6; fi
+          if grep -qviE "$ipv6" <<<"$v6" || too_long <<<"$v6"; then malformed ips-v6; fi
           want="$(jq -nS --arg v4 "$v4" --arg v6 "$v6" \
             '{cloudflare_ips: {ipv4: ($v4 | split("\n")), ipv6: ($v6 | split("\n"))}}')"
           if [ "$want" != "$(jq -S . cloudflare-ips.auto.tfvars.json)" ]; then
