@@ -47,7 +47,7 @@ keeps "$iso systemd-logind[7]: New session 4 of user deploy."
 source='203.0.113.5 port 54321'
 # shellcheck disable=SC2016 # The dollar sign is typed text.
 for name in MARKER 'MARKER with spaces' 'MARKER from 198.51.100.9 port 1' 'MARKER [removed]' '-MARKER;$1'; do
-  for address in "$source" '2001:db8::5 port 54321' 'fe80::1%eth0 port 54321'; do
+  for address in "$source" '2001:db8::5 port 54321' 'fe80::1%eth0 port 54321' 'fe80::1%br-lan_0.10 port 54321'; do
     cuts "sshd[1]: Invalid user $name from $address" "sshd[1]: Invalid user [removed] from $address"
     cuts "sshd[1]: Failed password for invalid user $name from $address ssh2" "sshd[1]: Failed password for invalid user [removed] from $address"
     cuts "sshd[1]: Connection closed by invalid user $name $address [preauth]" "sshd[1]: Connection closed by invalid user [removed] from $address"
