@@ -81,19 +81,21 @@ run "no_direct_tailscale_paths_means_no_udp_rule" {
   }
 }
 
-# sshd keeps the first value it reads, so the file name counts as much as the lines.
+# sshd keeps the first value it reads, so the file name counts as much as the
+# directives. Comments and blank lines change nothing for sshd, so they may change.
 run "sshd_takes_no_password_and_no_root" {
   command = apply
 
   assert {
-    condition = [for f in yamldecode(hcloud_server.this.user_data).write_files : f.content if startswith(f.path, "/etc/ssh/")] == [join("\n", [
+    condition = [for f in yamldecode(hcloud_server.this.user_data).write_files : [
+      for line in split("\n", f.content) : trimspace(line) if trimspace(line) != "" && !startswith(trimspace(line), "#")
+      ] if startswith(f.path, "/etc/ssh/")] == [[
       "PermitRootLogin no",
       "PasswordAuthentication no",
       "KbdInteractiveAuthentication no",
       "AllowUsers deploy",
-      "",
-    ])]
-    error_message = "The sshd drop-in does not hold exactly the four lines that lock down OpenSSH."
+    ]]
+    error_message = "The sshd drop-in does not hold exactly the four directives that lock down OpenSSH."
   }
   assert {
     condition     = [for f in yamldecode(hcloud_server.this.user_data).write_files : f.path if startswith(f.path, "/etc/ssh/")] == ["/etc/ssh/sshd_config.d/00-slipway.conf"]
