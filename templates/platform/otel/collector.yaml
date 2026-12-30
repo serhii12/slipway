@@ -45,8 +45,12 @@ receivers:
         format: docker
         add_metadata_from_filepath: false
 
-  # Logins, so the backend can alert on one that nobody expected. rsyslog writes
-  # this file on Ubuntu 24.04, and the mount of the host root already holds it.
+  # Logins, so the backend can alert on one that nobody expected. The mount of
+  # the host root already holds the file. rsyslog writes it, and cloud-init does
+  # not install rsyslog. Nobody has checked that the ubuntu-24.04 image of Hetzner
+  # ships it. Without the file, no login reaches the backend, and this collector
+  # logs no error and no warning. So an operator sees nothing at all. Log in once
+  # and look for that login in the backend.
   # What it cannot show:
   #   A Tailscale SSH session appears as a session of login or su. Only a root
   #   shell also shows the tailnet IP.
@@ -62,6 +66,38 @@ receivers:
     # collector was down are lost to the backend.
     start_at: end
     include_file_path: true
+    # A person can type a secret into a line of this file, and no pattern finds
+    # every secret. So the typed text goes and the login stays. Dropping the whole
+    # sudo line would lose who ran sudo, as which user, and every refused try.
+    operators:
+      # Only programs that log people in or change accounts. polkitd and
+      # dbus-daemon write whole command lines here, and any program can write
+      # what it likes. Quiet, because the error can hold the line, and the
+      # container log of this collector goes to the backend too.
+      - type: regex_parser
+        regex: '^(?:\S+|[A-Z][a-z]{2} +\d+ [\d:]+) \S+ (?P<program>sshd(?:-\w+)?|login|su|sudo|pkexec|systemd-logind|passwd|chpasswd|gpasswd|(?:user|group)(?:add|mod|del))(?:\[\d+\])?: '
+        on_error: drop_quiet
+      # The first match wins, so an argument cannot hide the fields before it.
+      # sudo logs the variables of its command line as ENV. It splits a long
+      # command over more lines, and those have no COMMAND in them.
+      - type: regex_replace
+        if: 'attributes.program in ["sudo", "pkexec"]'
+        field: body
+        regex: '( : (?:unknown (?:user|group)|\(command continued\))) .*| ?[;\[] ?(?:ENV|COMMAND)=.*'
+        replace_with: '$${1}'
+      # People type a password where the user name belongs. sshd says invalid for
+      # a name that may not log in, so the name of a real login stays. The last
+      # address in the line is the one that sshd wrote.
+      - type: regex_replace
+        if: 'attributes.program startsWith "sshd"'
+        field: body
+        regex: '([Ii]nvalid user ).* (\S+ port \d+)'
+        replace_with: '$${1}[removed] from $${2}'
+      - type: regex_replace
+        if: 'attributes.program startsWith "sshd"'
+        field: body
+        regex: '(illegal user ).* from (\S+)$'
+        replace_with: '$${1}[removed] from $${2}'
 
   # The collector's own metrics, so a full export queue can raise an alert.
   prometheus/self:
