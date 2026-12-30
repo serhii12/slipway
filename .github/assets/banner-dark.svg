@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 280" role="img" aria-labelledby="title">
+  <title id="title">slipway: a small hull on a cradle rolling down two rails into the water</title>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <!-- Quay and sloping slipway ramp -->
+    <path d="M40 162 H86 L362 252 V258 H40 Z" fill="#253646" />
+    <path d="M40 162 H86" fill="none" stroke="#b9c7d4" stroke-width="5" />
+    <!-- Winch bollard and haul cable -->
+    <path d="M62 162 V134" fill="none" stroke="#e9eff5" stroke-width="7" />
+    <circle cx="62" cy="130" r="6" fill="#e2714b" />
+    <path d="M68 132 L166 164" fill="none" stroke="#5ba6cb" stroke-width="3" />
+    <!-- Two parallel rails with cross-ties dipping into the water -->
+    <path d="M86 148 L366 239" fill="none" stroke="#b9c7d4" stroke-width="4.5" />
+    <path d="M86 162 L366 253" fill="none" stroke="#b9c7d4" stroke-width="4.5" />
+    <path d="M114 157 V171 M158 171 V185 M202 186 V200 M246 200 V214 M290 214 V228 M334 229 V243" fill="none" stroke="#b9c7d4" stroke-width="3.5" />
+    <!-- Cradle and small hull aligned to the 18-degree ramp slope -->
+    <g transform="translate(224 192.8) rotate(18)">
+      <!-- Cradle wheels on the rails -->
+      <circle cx="-44" cy="-7" r="7" fill="#e9eff5" />
+      <circle cx="44" cy="-7" r="7" fill="#e9eff5" />
+      <circle cx="-44" cy="-7" r="2.5" fill="#253646" />
+      <circle cx="44" cy="-7" r="2.5" fill="#253646" />
+      <!-- Cradle frame and hull chocks -->
+      <path d="M-60 -15 H60 M-38 -15 V-32 M38 -15 V-32" fill="none" stroke="#e9eff5" stroke-width="5.5" />
+      <!-- Small launch hull: upper topsides and terracotta lower hull -->
+      <path d="M-70 -66 Q2 -54 84 -70 Q70 -38 46 -28 H-58 Z" fill="#b9c7d4" />
+      <path d="M-64 -45 Q6 -37 71 -46 Q62 -34 46 -28 H-58 Z" fill="#e2714b" />
+      <path d="M-65 -46 Q6 -38 72 -47" fill="none" stroke="#253646" stroke-width="2.5" />
+    </g>
+    <!-- Waterline where the slipway meets the water -->
+    <path d="M290 234 q18 -12 36 0 t36 0 q18 -12 36 0 t36 0" fill="none" stroke="#5ba6cb" stroke-width="6" />
+    <path d="M280 254 q20 -13 40 0 t40 0 q20 -13 40 0 t40 0 q20 -13 40 0 t40 0 q20 -13 40 0 t40 0 q20 -13 40 0 t40 0 q20 -13 40 0 t40 0 q20 -13 40 0 t40 0 q20 -13 40 0 t40 0" fill="none" stroke="#2f5468" stroke-width="5" />
+  </g>
+  <!-- Wordmark: slipway -->
+  <g transform="translate(430 186)" fill="none" stroke="#e9eff5" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M44 -50 C39 -58 31 -60 23 -60 C11 -60 3 -54 3 -45 C3 -35 12 -32 25 -29 C39 -26 47 -22 47 -13 C47 -4 37 0 24 0 C14 0 6 -4 1 -11" />
+    <path d="M76 -102 V-12 A12 12 0 0 0 88 0" />
+    <path d="M118 -60 V0" />
+    <path d="M152 -60 V32" />
+    <circle cx="181" cy="-30" r="29" />
+    <path d="M238 -60 L258 0 L281 -46 L304 0 L324 -60" />
+    <circle cx="379" cy="-30" r="29" />
+    <path d="M408 -60 V0" />
+    <path d="M434 -60 L462 -2 M490 -60 L446 31" />
+  </g>
+  <circle cx="548" cy="100" r="8.5" fill="#e2714b" />
+</svg>
