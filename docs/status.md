@@ -13,7 +13,8 @@ The workflows of this repo run these tests on every pull request, except the las
 | Run one drill at a time on a server, and fail a drill that cannot clean up | [tests/restore-drill.sh](../tests/restore-drill.sh) |
 | Keep each Postgres role in its own app's database, over TLS only, with no superuser login over the network | [tests/backup-restore.sh](../tests/backup-restore.sh) |
 | Make an app's database and roles, rotate their passwords and refuse a wrong URL | [tests/backup-restore.sh](../tests/backup-restore.sh), [tests/app-database.sh](../tests/app-database.sh) |
-| Build or reuse an image, refuse one with a wrong label or digest, and refuse an accessory port outside loopback. `gh` and Kamal are stand-ins. | [tests/deploy-image.sh](../tests/deploy-image.sh) |
+| Build or reuse an image, refuse one with a wrong label or digest, and refuse an accessory with a port outside loopback, host networking or a hidden Docker flag. `gh` and Kamal are stand-ins. | [tests/deploy-image.sh](../tests/deploy-image.sh) |
+| Fail the Cloudflare IP check when the list is stale, empty or a download fails. `curl` is a stand-in. | [tests/cloudflare-ips.sh](../tests/cloudflare-ips.sh) |
 | Refuse a rollback across common forms of a migration that can break the old code | [tests/rollback-guard.sh](../tests/rollback-guard.sh) |
 | Refuse a plan that deletes a backup or weakens its lock, or that unlocks, resizes, replaces or deletes a server without the named run | [tests/plan-guard.sh](../tests/plan-guard.sh) |
 | Forget the bucket of a retired app, and delete neither the bucket nor its lock | [infra/modules/r2-backups/tests/retire.sh](../infra/modules/r2-backups/tests/retire.sh) |
