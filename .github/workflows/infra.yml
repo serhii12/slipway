@@ -305,6 +305,44 @@ jobs:
           tofu_version: ${{ inputs.tofu_version }}
           tofu_wrapper: false
 
+      # Cloudflare changes its ranges rarely. A stale list would block real visitors.
+      # This runs before the secrets arrive, because it needs none. The drift step
+      # sends the one ping of this job, so it takes this result and fails for it.
+      - name: Check the Cloudflare IP list
+        id: ips
+        if: hashFiles(format('{0}/cloudflare-ips.auto.tfvars.json', inputs.working_directory)) != ''
+        continue-on-error: true
+        run: |
+          # Each download is a command of its own. Among the arguments of jq, one
+          # that sent data and then failed would go unseen, and the check would pass.
+          refuse() {
+            echo "::error::The download of Cloudflare's list $1 failed or was empty. Nothing was compared."
+            exit 1
+          }
+          v4="$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v4/)" || refuse ips-v4
+          v6="$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v6/)" || refuse ips-v6
+          v4="$(grep '[^[:space:]]' <<<"$v4")" || refuse ips-v4
+          v6="$(grep '[^[:space:]]' <<<"$v6")" || refuse ips-v6
+          # An error page with status 200 would look like a changed list, and the
+          # advice below would send someone to refresh from it.
+          ipv4='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$'
+          ipv6='^(([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|([0-9a-f]{1,4}(:[0-9a-f]{1,4}){0,6})?::([0-9a-f]{1,4}(:[0-9a-f]{1,4}){0,6})?)/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$'
+          malformed() {
+            echo "::error::Cloudflare's list $1 has a line that is not an IP range of its kind. Nothing was compared."
+            exit 1
+          }
+          # The pattern bounds each side of :: alone. An address with :: has 7
+          # groups at most, because :: stands for one group at least.
+          too_long() { awk -F/ '$1 ~ /::/ && gsub(/[0-9a-fA-F]+/, "&", $1) > 7 { found = 1 } END { exit !found }'; }
+          if grep -qviE "$ipv4" <<<"$v4"; then malformed ips-v4; fi
+          if grep -qviE "$ipv6" <<<"$v6" || too_long <<<"$v6"; then malformed ips-v6; fi
+          want="$(jq -nS --arg v4 "$v4" --arg v6 "$v6" \
+            '{cloudflare_ips: {ipv4: ($v4 | split("\n")), ipv6: ($v6 | split("\n"))}}')"
+          if [ "$want" != "$(jq -S . cloudflare-ips.auto.tfvars.json)" ]; then
+            echo "::error::Cloudflare IP ranges changed. Run scripts/refresh-cloudflare-ips.sh and open a pull request."
+            exit 1
+          fi
+
       # A self-hosted Infisical listens on the tailnet only.
       - name: Join the tailnet to reach a self-hosted Infisical
         if: env.INFISICAL_URL != 'https://app.infisical.com'
@@ -342,6 +380,7 @@ jobs:
       - name: Detect drift
         env:
           GITHUB_TOKEN: ${{ env.GITHUB_READ_TOKEN }}
+          IP_LIST: ${{ steps.ips.outcome }}
         run: |
           ping_url="${HC_DRIFT_URL:-}"
           ping_url="${ping_url%/}"
@@ -351,6 +390,10 @@ jobs:
           set -e
           if [ "$rc" -eq 2 ]; then
             echo "::error::Drift: live infrastructure differs from the code."
+          fi
+          if [ "$rc" -eq 0 ] && [ "$IP_LIST" = failure ]; then
+            echo "::error::No drift, but the Cloudflare IP list check failed. See that step."
+            rc=1
           fi
           if [ -n "$ping_url" ]; then
             [ "$rc" -eq 0 ] || ping_url+=/fail
@@ -368,19 +411,6 @@ jobs:
           comm -13 "$ENV_BEFORE" <(compgen -e | sort) | while read -r name; do
             echo "$name=" >>"$GITHUB_ENV"
           done
-
-      # Cloudflare changes its ranges rarely. A stale list would block real visitors.
-      - name: Check the Cloudflare IP list
-        if: ${{ !cancelled() && hashFiles(format('{0}/cloudflare-ips.auto.tfvars.json', inputs.working_directory)) != '' }}
-        run: |
-          want="$(jq -n \
-            --arg v4 "$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v4/ | grep -v '^$')" \
-            --arg v6 "$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v6/ | grep -v '^$')" \
-            '{cloudflare_ips: {ipv4: ($v4 | split("\n")), ipv6: ($v6 | split("\n"))}}' | jq -S .)"
-          if [ "$want" != "$(jq -S . cloudflare-ips.auto.tfvars.json)" ]; then
-            echo "::error::Cloudflare IP ranges changed. Run scripts/refresh-cloudflare-ips.sh and open a pull request."
-            exit 1
-          fi
 
   apply:
     needs: check

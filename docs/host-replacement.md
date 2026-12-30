@@ -432,6 +432,25 @@ Only when `terraform.tfvars` has `delete_protection = false` for the server.
    tofu apply tfplan
    ```
 
+### If Tailscale is down
+
+Use this path when Tailscale SSH does not answer and you must reach a live server directly. No step here has run on a real account yet.
+
+WARNING: Adding a firewall rule changes a live account. Stop and ask the owner before you start. Never open port 22 to `0.0.0.0/0` or `::/0`.
+
+1. Stop and ask the owner for approval to open TCP port 22 to your single IP address in Hetzner.
+2. Find your current public IPv4 or IPv6 address.
+3. In the Hetzner Cloud console, open the firewall attached to the server. Add one temporary inbound rule for TCP port 22 from your single IP only (`/32` for IPv4 or `/128` for IPv6).
+4. Connect with OpenSSH as `deploy` using the operator private key. OpenSSH allows `deploy` only, with no password login and no `sudo`.
+
+   ```sh
+   ssh -i <operator-private-key> deploy@<server-public-ip>
+   ```
+
+5. Inspect the server and fix what broke. If you need root because `tailscaled` is down, stop and ask the owner before using the Hetzner Cloud web console or rescue system.
+6. Remove the temporary TCP port 22 rule from the Hetzner firewall as soon as you finish.
+7. Run the `infra` workflow with `mode` set to `plan`. The plan must show no firewall drift.
+
 ## Notes
 
 - DNS follows the new IPv4 address in the same apply, because each record reads the server address.

@@ -81,7 +81,7 @@ with_env() ( # with_env APP CMD...: stands in for `infisical run --`
   . "/w/$1.env"; shift; "$@"
 )
 
-# --- Platform, README "Set up the platform once", steps 25 and 26.
+# --- Platform, docs/platform-setup.md, steps 25 and 26.
 render_platform() {
   cp -R /slipway/templates/platform /w/platform
   sed -i -e 's/<owner>/e2e/' -e "s/server: ghcr.io/server: $REG/" \
@@ -111,7 +111,7 @@ check_platform() {
   ok "TLS is on, and pg_hba.conf rejects the superuser over the network"
 }
 
-# --- One app, README "Adopt Slipway in a new service".
+# --- One app, docs/add-an-app.md.
 render_app() { # render_app APP
   local app="$1" dir="/w/svc-$1" key
   key="$(sed -n 's/^# public key: //p' "/w/keys/$app-age.txt")"

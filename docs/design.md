@@ -213,7 +213,9 @@ kamal-proxy calls `GET /up` on the new container once per second and moves traff
 
 So `/up` is a readiness check. It returns 200 only after the schema is current and the database answers. In production, `.kamal/hooks/pre-deploy` runs the migrations as `<db>_owner` in a container of its own, before the new app container starts [74]. The app container holds only the `<db>_app` URL. That role has no DDL rights, so the app must not migrate at start on the server. The smoke test in CI runs no hook and gives the image one superuser URL to an empty database. An image whose `/up` needs the schema may apply pending migrations at start there. When nothing is pending, its start must run no DDL. `/up` checks no cache and no third-party API. A readiness check that depends on a shared service can pull every instance out of routing at once [19].
 
-Kamal 2.13.0 requires kamal-proxy 0.10.5 and refuses accessory ports without a bind address [20]. Slipway publishes no accessory port. Run `kamal proxy reboot` once per server after the upgrade.
+Kamal 2.13.0 requires kamal-proxy 0.10.5 and refuses accessory ports without a bind address [20]. Slipway publishes no public accessory port. Only the self-hosted Infisical server binds `127.0.0.1:8080` on loopback. Run `kamal proxy reboot` once per server after the upgrade.
+
+Before `kamal deploy`, `.github/workflows/deploy.yml` inspects `kamal config` and stops if an accessory publishes a port outside loopback (`127.0.0.0/8` or `::1`), uses the network `host`, or has an option that can carry a second Docker flag. It checks the key, `service`, `port`, `network`, `options`, `volumes`, the server side of `files`, `directories`, and the names of labels and of clear variables in either `env` form. Known gaps: the check does not read `image`, `registry`, `cmd`, `host`, `hosts`, `role`, `roles`, `tag`, `tags` or `proxy` of an accessory, the local side, `mode` and `owner` of a file, the values of labels and variables, or the top-level `logging`. A space in `image` or in the name of a `logging` option can still carry a Docker flag. So can `cmd` after an option that lacks its value. It does not check the `options` of a server role. `.github/workflows/rollback.yml` has no such check. Review a change to `config/deploy.yml` as you review code.
 
 Automatic Let's Encrypt in Kamal works for one server only [17]. Slipway serves a Cloudflare Origin CA certificate instead, and the zone runs in Full (strict) mode, which checks it [21].
 
@@ -235,7 +237,9 @@ Each app has its own Kamal `service` name and its own `proxy.host`. The `app` in
 
 ## One Postgres per server
 
-Each server runs one Postgres 18.7, `platform-db`, and one OpenTelemetry collector, `platform-otel`. Every app on that server uses both. Before this change, each app had its own Postgres and its own collector, about 2 GB of memory limits per app.
+Each server runs one Postgres 18, `platform-db`, and one OpenTelemetry collector, `platform-otel`. Every app on that server uses both. Before this change, each app had its own Postgres and its own collector, about 2 GB of memory limits per app.
+
+`platform-otel` also ships `/var/log/auth.log` from the read-only `/hostfs` mount (`file_log/auth`, `start_at: end`) to the logs backend. It sends lines of login, sudo and account programs only. It removes the command, variables and folders of a sudo or pkexec call, a user name that sshd calls invalid and all text after it except the source address and port, and the user name of a failed console login, because a person can type a secret there. Then the lines pass the same redaction processor as container logs. That lets your backend alert on unexpected server logins, with known limits: Tailscale SSH sessions appear as `login` or `su` lines without the tailnet user name, refused Tailscale SSH attempts leave no line there, user names and IP addresses leave the server for the logs backend, it is unverified that the Hetzner Ubuntu image writes `/var/log/auth.log`, and root on the server can stop the collector or edit the file. See [alerts.md](alerts.md).
 
 ### What runs where
 
@@ -303,7 +307,7 @@ A Docker memory limit is a cap. When the caps add up to less than the RAM, no co
 |---|---|---|
 | Host: kernel, Docker, Tailscale, kamal-proxy, page cache floor | 2,048 MiB | 2,048 MiB |
 | `platform-db`, `platform-otel` | none | 4,096 + 512 = 4,608 MiB |
-| Each app | web 512 + db 1,024 + backup 256 + collector 256 (as in Keelson) = 2,048 MiB | web 512 + backup 128 = 640 MiB |
+| Each app | web 512 + db 1,024 + backup 256 + collector 256 = 2,048 MiB | web 512 + backup 128 = 640 MiB |
 | Apps on 16 GB (16,384 MiB) | (16,384 - 2,048) / 2,048 = 7 | (16,384 - 2,048 - 4,608) / 640 = 15.2, so 15 |
 
 At 15 apps, Postgres must also fit their connections. 15 apps with a pool of 10 each, plus a backup and a migration connection each, use about 180 of the 200 connections.

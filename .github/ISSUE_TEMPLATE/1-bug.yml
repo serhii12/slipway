@@ -1,0 +1,68 @@
+name: Bug report
+description: Something in Slipway does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Found a security problem? Do not write it here. [Report it in private](https://github.com/serhii12/slipway/security/advisories/new).
+
+        Never paste secrets, API tokens, `.tfvars`, `backend.hcl`, OpenTofu state, age keys, IP addresses, account IDs, or production logs. Everyone can read public issues.
+
+  - type: dropdown
+    id: part
+    attributes:
+      label: Part of the kit
+      options:
+        - Reusable workflows (.github/workflows/)
+        - OpenTofu modules or example env (infra/)
+        - Templates (templates/)
+        - Backup image (images/backup/)
+        - Scripts (scripts/)
+        - Agent skills (skills/)
+        - Docs (README.md or docs/)
+    validations:
+      required: true
+
+  - type: input
+    id: commit
+    attributes:
+      label: Slipway commit
+      description: Full 40-character commit SHA that you pinned or checked out.
+      placeholder: "<40-character commit SHA>"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Local stand-ins or real accounts?
+      options:
+        - Local stand-ins (tests/ or tests/e2e/)
+        - Mock OpenTofu tests (tofu test)
+        - Real cloud accounts
+        - Docs only (no run)
+    validations:
+      required: true
+
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: Include the commands or workflow inputs you used.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Redacted output
+      description: Paste only the relevant error lines. Remove tokens, secrets, IP addresses, host names, account IDs, state files, and production logs first.
+      render: text

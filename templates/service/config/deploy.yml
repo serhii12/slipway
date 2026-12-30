@@ -14,6 +14,19 @@ servers:
     stop_timeout: 30
     options:
       memory: 512m
+      # Code that takes over the app gets no Linux capabilities, and no setuid
+      # file gives it any. The pre-deploy hook runs this image the same way. An
+      # entrypoint that runs chown or changes the user as root fails here. Set
+      # USER in the Dockerfile instead.
+      cap-drop: ALL
+      security-opt: no-new-privileges:true
+      # Turn both on together, so code that takes over the app cannot change its
+      # files or leave a program behind. They are off because many apps write next
+      # to their code, and such an app fails here. Most apps need a writable /tmp.
+      # Docker mounts it noexec, and its files count toward memory. The pre-deploy
+      # hook runs the migration with both already.
+      # read-only: true
+      # tmpfs: /tmp
 
 # Tailscale SSH: the tailnet identity is the login, so there is no SSH key.
 # CI joins as tag:ci-<app>, which may log in here as deploy and nowhere else.
@@ -62,8 +75,8 @@ env:
     - DATABASE_URL
 
 # The database itself is in the server's platform service. scripts/app-database.sh
-# makes it. kamal deploy does not boot or update accessories. README, "Adopt
-# Slipway", boots this one once.
+# makes it. kamal deploy does not boot or update accessories. docs/add-an-app.md
+# (step 17) boots this one once.
 accessories:
   backup:
     # pin-slipway.sh writes the SHA and digest.

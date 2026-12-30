@@ -4,6 +4,8 @@ Use this procedure when an app database is lost or damaged and you must put back
 
 The app database is on the server's shared Postgres, `platform-db`, next to the databases of other apps. The procedure touches only this app's database. It restores into a new database first. It swaps the names only after the new copy matches its receipt. A damaged database stays on disk until you delete it. A database that is missing needs no swap, and step 11 has its own command for that.
 
+Slipway's nightly R2 dumps cover only the Postgres database of each app. They do not cover app Docker volumes or files outside Postgres. Separate from R2, each Hetzner server has whole-disk backups turned on (`backups = true` in `infra/modules/hetzner-server/main.tf`). See [If the R2 dumps are gone too](#if-the-r2-dumps-are-gone-too). No step here has run on a real account yet.
+
 WARNING: Visitors get a maintenance page with status 503 from step 10 to step 13. Writes made after the dump are lost. Tell your users before you start.
 
 ## What you need
@@ -37,6 +39,8 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
    ```sh
    AGE_IDENTITY="$(infisical secrets get AGE_IDENTITY --projectId=<id of project <app>-drill> --env=prod --path=/ --plain)"
    ```
+
+   If Infisical is down, use your offline copy of `AGE_IDENTITY` from your password manager for steps 3 to 8. That lets you decrypt the dump, restore into `${DB}_restore` and check the receipt. A full restore still needs the other app credentials from Infisical for steps 12 and 13. Confirm Infisical is back before you enter maintenance in step 10 or swap the database in step 11.
 
 3. List the newest dumps with the time when R2 stored each one.
 
@@ -129,7 +133,7 @@ Every `psql` and `pg_restore` below runs inside `platform-db` as the OS user `po
 
    5. Write down the live SHA. Stop and ask the owner if no container is left, if two roles or two columns name different commits, if no run names a SHA, or if the server and the runs disagree. Do not guess. An older commit can break on the data. If you stop here, turn Actions on again as in step 13.
 
-10. Stop and ask the owner before this step. Ask for steps 10 to 13 together, the deploy too. The app is down until step 13. Show the maintenance page and stop the app container.
+10. Confirm Infisical is back before you start this step, because steps 12 and 13 need it. Stop and ask the owner before this step. Ask for steps 10 to 13 together, the deploy too. The app is down until step 13. Show the maintenance page and stop the app container.
 
     ```sh
     cd <app checkout>
@@ -240,4 +244,4 @@ Here you restored into `$DB` itself, so there is no `${DB}_restore` to drop.
 
 ### If the R2 dumps are gone too
 
-A Hetzner whole-disk backup is the second layer. It restores the full server to its last snapshot, every app on it at once. Use it when the R2 dumps are not available.
+Slipway's nightly R2 dumps hold Postgres databases only. Separate from R2, each Hetzner server has whole-disk backups turned on (`backups = true` in `infra/modules/hetzner-server/main.tf`). A Hetzner whole-disk backup restores the full server disk to its last snapshot, every app and file on it at once. Use it only when the R2 dumps are not available.

@@ -199,9 +199,9 @@ name="${repo_id#*/}"; name="${name%@*}"
 if prefix="$(gh api "repos/$repo/actions/oidc/customization/sub" 2>/dev/null | jq -er .sub_claim_prefix 2>/dev/null)"; then
   subject="${prefix#repo:}"
   [ "${subject%%:*}" = "$repo_id" ] \
-    || die "GitHub puts $prefix in the OIDC subject of $repo, not $repo_id. Turn on the immutable subject first. README.md, \"Find the OIDC subject of a repo\", says how."
+    || die "GitHub puts $prefix in the OIDC subject of $repo, not $repo_id. Turn on the immutable subject first. docs/oidc-subjects.md says how."
 else
-  warn "gh could not read the OIDC subject prefix of $repo. Compare it by hand, as README.md, \"Find the OIDC subject of a repo\", says."
+  warn "gh could not read the OIDC subject prefix of $repo. Compare it by hand, as docs/oidc-subjects.md says."
 fi
 
 branch="$(jq -r '.default_branch // "main"' <<<"$info")"
@@ -358,7 +358,7 @@ age_step="Skip step 7. You passed the public age key, so use the pair that it be
 [ -n "$age_recipient" ] || age_step="Create the age key pair for this app (step 7). Put the public key in AGE_RECIPIENT in config/deploy.yml before the merge."
 cat <<STEPS
 
-== What you do next. The step numbers are those of README.md, "Adopt Slipway in a new service"
+== What you do next. The step numbers are those of docs/add-an-app.md
 1. Read the files. Check the port 3000, the health check and the memory limit in config/deploy.yml. Give the drill an hour of its own in restore-drill.yml. The repo needs a workflow with the name ci.
 2. Add the entry above to the infra repo and merge it (step 5).
 3. Create the R2 token for the bucket $bucket only (step 6).
