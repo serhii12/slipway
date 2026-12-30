@@ -471,12 +471,15 @@ pass "Kamal deploys only the service, the image and the digest that this run tes
 # Each form below passes `kamal config` of Kamal 2.13.0, which prints it back as it is.
 accessory() { kamal_says shop "$IMAGE"; printf '  db:\n    host: prod-1\n    %b\n' "$1" >>"$WORK/kamal.yml"; }
 keeps_port() { accessory "$1"; step "$KAMAL" || fail "refused an accessory with $1"; }
-refuses_port() { # refuses_port ACCESSORY-LINES REASON
+refuses_port() { # refuses_port ACCESSORY-LINES [FIELD]
   accessory "$1"
-  stops_kamal "an accessory has $1" "The accessory db publishes $2."
+  stops_kamal "an accessory has $1" "The accessory db publishes a port outside loopback, or in a form that this step does not accept, with ${2:-port}."
   says 'Bind it to loopback'
 }
-refuses_network() { accessory "$1"; stops_kamal "an accessory has $1" "The accessory db uses the network $2."; }
+refuses_network() { # refuses_network ACCESSORY-LINES [FIELD]
+  accessory "$1"
+  stops_kamal "an accessory has $1" "The accessory db uses the host network, or a network without a plain name, with ${2:-network}."
+}
 refuses_option() { # refuses_option ACCESSORY-LINES NAME
   accessory "$1"
   stops_kamal "an accessory has $1" "The accessory db has the option \"$2\" with a name or a value"
@@ -488,6 +491,8 @@ keeps_port 'port: 127.0.0.1::5432'
 keeps_port 'port: 127.0.0.1:8000-8010:8000-8010'
 keeps_port 'port: "[::1]:5432:5432"'
 keeps_port 'port: ""'
+keeps_port 'port: "  "'
+keeps_port 'options:\n      publish: []'
 keeps_port 'options:\n      memory: 1g'
 keeps_port 'options:\n      publish: 127.0.0.1:5432:5432'
 keeps_port 'options:\n      publish: ["127.0.0.1:81:81", "[::1]:81:81"]'
@@ -496,51 +501,56 @@ keeps_port 'port: 127.0.0.2:5432:5432'
 keeps_port 'port: 127.0.0.1:5432:5432/TCP'
 keeps_port 'port: "127.0.0.1:53:53/Udp"'
 keeps_port 'port: "[::1]:53:53/SCTP"'
-refuses_port 'port: 0.0.0.0:5432:5432' '"0.0.0.0:5432:5432"'
-refuses_port 'port: "[::]:5432:5432"' '"[::]:5432:5432"'
-refuses_port 'port: "[::ffff:0.0.0.0]:5432:5432"' '"[::ffff:0.0.0.0]:5432:5432"'
-refuses_port 'port: 10.0.0.5:5432:5432' '"10.0.0.5:5432:5432"'
+refuses_port 'port: 0.0.0.0:5432:5432'
+refuses_port 'port: "[::]:5432:5432"'
+refuses_port 'port: "[::ffff:0.0.0.0]:5432:5432"'
+refuses_port 'port: 10.0.0.5:5432:5432'
 # Docker takes the first two for loopback. The step cannot be sure that every tool does.
-refuses_port 'port: "[::ffff:127.0.0.1]:5432:5432"' '"[::ffff:127.0.0.1]:5432:5432"'
-refuses_port 'port: "[::ffff:7f00:1]:5432:5432"' '"[::ffff:7f00:1]:5432:5432"'
-refuses_port 'port: "[::1%lo]:5432:5432"' '"[::1%lo]:5432:5432"'
-refuses_port 'port: "[::2]:5432:5432"' '"[::2]:5432:5432"'
-refuses_port 'port: "[1::1::1]:5432:5432"' '"[1::1::1]:5432:5432"'
-refuses_port 'port: 128.0.0.1:5432:5432' '"128.0.0.1:5432:5432"'
-refuses_port 'port: 127.0.0.010:5432:5432' '"127.0.0.010:5432:5432"'
-refuses_port 'port: 127.0.0.1/0:5432:5432' '"127.0.0.1/0:5432:5432"'
-refuses_port 'port: 127.0.0.1:5432:5432/tcp -P' '"127.0.0.1:5432:5432/tcp -P"'
-refuses_port 'port: 127.0.0.1:5432:5432/icmp' '"127.0.0.1:5432:5432/icmp"'
-refuses_port 'port: 127.0.0.1:81:81 --publish 0.0.0.0:80:80' '"127.0.0.1:81:81 --publish 0.0.0.0:80:80"'
-refuses_port 'port: "127.0.0.1:81:81\\n0.0.0.0:80:80"' '"127.0.0.1:81:81\n0.0.0.0:80:80"'
-refuses_port 'options:\n      publish: 0.0.0.0:81:81' '"0.0.0.0:81:81"'
-refuses_port 'options:\n      publish: ["127.0.0.1:81:81", "0.0.0.0:82:82"]' '"0.0.0.0:82:82"'
-refuses_port 'options:\n      :publish: 81:81' '"81:81"'
-refuses_port 'options:\n      publish-all: true' '"--publish-all"'
-refuses_port 'options:\n      publish=0.0.0.0:81:81: true' '"--publish=0.0.0.0:81:81"'
+refuses_port 'port: "[::ffff:127.0.0.1]:5432:5432"'
+refuses_port 'port: "[::ffff:7f00:1]:5432:5432"'
+refuses_port 'port: "[::1%lo]:5432:5432"'
+refuses_port 'port: "[::2]:5432:5432"'
+refuses_port 'port: "[1::1::1]:5432:5432"'
+refuses_port 'port: 128.0.0.1:5432:5432'
+refuses_port 'port: 127.0.0.010:5432:5432'
+refuses_port 'port: 127.0.0.1/0:5432:5432'
+refuses_port 'port: 127.0.0.1:5432:5432/tcp -P'
+refuses_port 'port: 127.0.0.1:5432:5432/icmp'
+refuses_port 'port: 127.0.0.1:81:81 --publish 0.0.0.0:80:80'
+refuses_port 'port: "127.0.0.1:81:81\\n0.0.0.0:80:80"'
+refuses_port 'options:\n      publish: 0.0.0.0:81:81' options.publish
+refuses_port 'options:\n      publish: ["127.0.0.1:81:81", "0.0.0.0:82:82"]' options.publish
+refuses_port 'options:\n      :publish: 81:81' options.publish
+refuses_port 'options:\n      publish-all: true' options.publish-all
+# Kamal leaves out the value of an empty option, and Docker takes the next word for it.
+refuses_port 'options:\n      publish: ""' options.publish
+refuses_port 'options:\n      publish:' options.publish
+refuses_port 'options:\n      publish: "   "' options.publish
+refuses_port 'options:\n      publish: true' options.publish
+refuses_port 'options:\n      publish: ["127.0.0.1:80:80", ""]' options.publish
 # Kamal 2.13.0 refuses these itself. The step must not depend on that.
-refuses_port 'port: 5432' '"5432"'
-refuses_port 'port: 5432:5432' '"5432:5432"'
+refuses_port 'port: 5432'
+refuses_port 'port: 5432:5432'
 # Every bad port shows, not only the first one.
 accessory 'port: 0.0.0.0:1:1\n  cache:\n    port: 0.0.0.0:2:2'
-stops_kamal "two accessories have a public port" 'The accessory db publishes "0.0.0.0:1:1".'
-says 'The accessory cache publishes "0.0.0.0:2:2".'
+stops_kamal "two accessories have a public port" 'The accessory db publishes a port'
+says 'The accessory cache publishes a port'
 pass "an accessory port that is not on loopback stops the deploy"
 
 keeps_port 'network: kamal'
 keeps_port 'network: shop_net.1'
 keeps_port 'options:\n      network: shop-net\n      network-alias: db'
-refuses_network 'network: host' '"host"'
-refuses_network 'network: kamal -p 0.0.0.0:81:81' '"kamal -p 0.0.0.0:81:81"'
-refuses_network 'network: "container:web"' '"container:web"'
-refuses_network 'network: ""' '""'
-refuses_network 'options:\n      network: host' '"host"'
-refuses_network 'options:\n      net: host' '"host"'
-refuses_network 'options:\n      :network: [shop-net, host]' '"host"'
-refuses_network 'options:\n      network: name=host' '"name=host"'
+refuses_network 'network: host'
+refuses_network 'network: kamal -p 0.0.0.0:81:81'
+refuses_network 'network: "container:web"'
+refuses_network 'network: ""'
+refuses_network 'options:\n      network: host' options.network
+refuses_network 'options:\n      net: host' options.net
+refuses_network 'options:\n      :network: [shop-net, host]' options.network
+refuses_network 'options:\n      network: name=host' options.network
 # shellcheck disable=SC2016 # The shell of the server would fill this in.
-refuses_network 'options:\n      network: "${X:-host}"' '"${X:-host}"'
-refuses_network 'options:\n      network: true' '""'
+refuses_network 'options:\n      network: "${X:-host}"' options.network
+refuses_network 'options:\n      network: true' options.network
 pass "an accessory on the host network, or on one with an unclear name, stops the deploy"
 
 keeps_port 'options:\n      memory: 1g\n      memory-swap: -1\n      init: true\n      cap-add: [CHOWN, SETUID]\n      health-cmd: pg_isready -U postgres'
@@ -549,12 +559,64 @@ refuses_option 'options:\n      memory=128m -P: true' memory
 refuses_option 'options:\n      :memory=128m -P: true' memory
 refuses_option 'options:\n      "init\\n-P": true' init
 refuses_option 'options:\n      env=PASSWORD=hunter2: true' env
+refuses_option 'options:\n      env=PASSWORD=hunter2 publish: true' env
+refuses_option 'options:\n      publish=0.0.0.0:81:81: true' publish
 # Kamal quotes these values. Docker 29 still opens the port, because --label takes --memory.
 refuses_option 'options:\n      label: true\n      memory: "-P"' memory
 refuses_option 'options:\n      label: true\n      memory: ["--publish=0.0.0.0:81:81"]' memory
 # shellcheck disable=SC2016 # The shell of the server would fill this in.
 refuses_option 'options:\n      label: true\n      memory: "${X:--P}"' memory
 pass "an accessory option that can carry a second Docker flag stops the deploy"
+
+# Kamal 2.13.0 puts each of these in docker run without quotes.
+refuses() { accessory "$1"; stops_kamal "an accessory has $1" "The accessory db has $2"; }
+keeps_port 'service: Shop_db.1'
+keeps_port 'service: 1'
+refuses 'service: db -p 0.0.0.0:81:81' 'a service that is not a plain container name'
+refuses 'service: ""' 'a service that is not a plain container name'
+refuses 'service: "db\\n-P"' 'a service that is not a plain container name'
+accessory 'port: ""\n  "db2 -p 0.0.0.0:81:81":\n    service: db2'
+stops_kamal "the key of an accessory holds a flag" 'The accessory db2 has a key that is not a plain container name'
+# shellcheck disable=SC2016 # The shell of the server would fill these in.
+keeps_port 'volumes: ["/:/hostfs:ro", "data:/data:ro,z", "$HOME/a:/a", "${PWD}/b:/b", "$(pwd)/c:/c", "~/d:/d"]'
+keeps_port 'files:\n      - my file.conf:/etc/a.conf:ro\n      - local: my file.erb\n        remote: /etc/b.conf\n        mode: "0644"'
+keeps_port 'directories:\n      - data:/data\n      - local: /srv/data\n        remote: /srv\n        options: z'
+keeps_port 'labels:\n      traefik.http.routers.db.tls.domains[0].main: "a b"\n      com.example/team: x'
+keeps_port 'env:\n      clear:\n        discovery.type: single node -P\n      secret: [A, "B:C"]'
+keeps_port 'env:\n      PLAIN: a b'
+# shellcheck disable=SC2016 # The shell of the server would fill these in.
+for bad in 'a:/b -p 0.0.0.0:81:81' '' '-P' 'a:/b;id' 'a:/b\\n-P' '$(id):/b' '${IFS}-P' '{a:/b,-P}' '`id`:/b'; do
+  refuses "volumes: [\"a:/b\", \"$bad\"]" 'an entry in volumes'
+done
+refuses 'files: ["a:/b:ro -P"]' 'an entry in files'
+refuses 'files: [{local: a, remote: /b -P}]' 'an entry in files'
+refuses 'files: [{local: a, remote: /b, options: ro -P}]' 'an entry in files'
+refuses 'directories: ["a -P:/b"]' 'an entry in directories'
+refuses 'directories: [{local: a -P, remote: /b}]' 'an entry in directories'
+refuses 'labels: {"a=b -P": c}' 'an entry in labels'
+refuses 'env: {clear: {"A=b -P": c}}' 'an entry in env.clear'
+refuses 'env: {"A=b -P": c}' 'an entry in env.clear'
+pass "a name, path or volume that can carry a second Docker flag stops the deploy"
+
+for template in platform service infisical; do
+  kamal_says shop "$IMAGE"
+  yq '.accessories' "$ROOT/templates/$template/config/deploy.yml" >"$WORK/accessories"
+  yq -i '.":accessories" = load("'"$WORK/accessories"'")' "$WORK/kamal.yml"
+  step "$KAMAL" || fail "refused the accessories of templates/$template"
+done
+pass "the accessories of every template pass"
+
+# The log of a public repo is public, and any of these can hold a password.
+for bad in 'port: MARKER' 'port: 0.0.0.0:81:81 MARKER' 'network: "kamal MARKER"' 'service: "db MARKER"' \
+  'options: {publish: "0.0.0.0:81:81 MARKER"}' 'options: {network: "host MARKER"}' 'options: {memory: "-MARKER"}' \
+  'options: {"env=MARKER": true}' 'options: {"env=PASSWORD=MARKER publish": true}' 'options: {"publish=MARKER": true}' \
+  'volumes: ["a MARKER"]' 'files: ["a:b MARKER"]' 'directories: ["a MARKER"]' 'labels: {"a MARKER": b}' \
+  'env: {clear: {"A=MARKER -P": b}}' 'port: ""\n  "x MARKER": {}'; do
+  accessory "$bad"
+  stops_kamal "an accessory has $bad" '::error::The accessory '
+  if grep -qF MARKER "$WORK/out"; then fail "the log shows the value of $bad"; fi
+done
+pass "a refusal prints no value and no malformed key"
 
 kamal_says shop "$IMAGE"
 sed 's/^migrate_command=.*/migrate_command="migrate up"/' "$HOOK" >"$WORK/hook"

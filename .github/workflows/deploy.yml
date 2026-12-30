@@ -626,7 +626,7 @@ jobs:
         run: |
           # Only Kamal knows what it will deploy, after ERB, merges and defaults.
           # Its config can hold clear values of the app, so the log gets two
-          # fields and a refused port, network or option. The pre-deploy hook asks
+          # fields and the names of what it refuses. The pre-deploy hook asks
           # Kamal in the same way.
           config="$(bundle exec kamal config --version="$DEPLOY_SHA")"
           resolved="$(ruby -ryaml -rdate -e '
@@ -639,14 +639,18 @@ jobs:
           fi
           # Docker publishes past the firewall of the server itself, so only the
           # Hetzner firewall would stand between such a port and the internet.
-          # Kamal asks for an address but takes 0.0.0.0 too. It puts the port, the
-          # network and the name of an option in a shell command as they are, so
-          # the whole text must match. It quotes the value of an option, but an
-          # option without a value takes the next name as its own, and then Docker
-          # reads the next value as a flag. A shell also fills in ${...}, so that
-          # value is unknown here. A YAML key can be a symbol. An IPv4 address
+          # Kamal asks for an address but takes 0.0.0.0 too. It puts most fields in
+          # a shell command as they are, so a space in one starts another flag, and
+          # the whole text must match. The key of an accessory is part of its name
+          # and of the path of its env file. Kamal quotes the value of an option, but
+          # an option without a value takes the next name as its own, and then Docker
+          # reads the next value as a flag. So an empty publish is refused, while an
+          # empty port is not, because Kamal leaves that flag out. A shell also fills
+          # in ${...}, so that value is unknown here. The variables that word allows
+          # hold one word on a server. A YAML key can be a symbol. An IPv4 address
           # inside an IPv6 one counts as not loopback, because tools disagree on it.
-          # An option can hold a password, so the log gets only the start of its name.
+          # Any value can hold a password, and so can a key with a typing error. So
+          # the log gets field names, and only the start of an accessory or option name.
           refused="$(ruby -ryaml -rdate -ripaddr -e '
             c = YAML.safe_load(STDIN.read, permitted_classes: [Symbol, Date, Time], aliases: true)
             loopback = lambda do |port|
@@ -656,33 +660,55 @@ jobs:
             rescue IPAddr::Error
               false
             end
+            word = /\A(?!-)(?:[^\s;&|<>(){}\x22\x24\x27\x5c\x60]|\x24(?:(?:HOME|PWD|USER)(?!\w)|\{(?:HOME|PWD|USER)\}|\(pwd\)))+\z/
             (c[:accessories] || {}).each do |name, accessory|
-              ports = [accessory["port"]]
-              networks = [accessory["network"] || "kamal"]
+              name = name.to_s
+              names = { "key" => name.match?(/\A[\w.-]+\z/) }
+              names["service"] = accessory["service"].to_s.match?(/\A[a-z0-9][a-z0-9_.-]*\z/i) if accessory["service"]
+              ports = []
+              ports << "port" unless accessory["port"].to_s.strip.empty? || loopback.call(accessory["port"].to_s)
+              networks = [["network", accessory["network"] || "kamal"]]
               options = []
               (accessory["options"] || {}).each do |key, value|
                 key = key.to_s
                 values = value.is_a?(Enumerable) ? value.to_a : [value]
-                if key.include?("publish")
-                  ports += key == "publish" ? values : ["--#{key}"]
+                if key == "publish"
+                  ports << "options.publish" unless values.all? { |v| loopback.call(v.to_s) }
                 elsif %w[network net].include?(key)
-                  networks += values.map { |v| v == true ? "" : v }
+                  networks += values.map { |v| ["options.#{key}", v == true ? "" : v] }
                 elsif !key.match?(/\A[a-z0-9][a-z0-9-]*\z/)
                   options << key
-                else
-                  options += values.map(&:to_s).grep(/\A(?:-(?!\d+\z)|\$\{)/).map { key }
+                elsif key.include?("publish")
+                  ports << "options.#{key}"
+                elsif values.any? { |v| v.to_s.match?(/\A(?:-(?!\d+\z)|\$\{)/) }
+                  options << key
                 end
               end
-              ports.map(&:to_s).each do |port|
-                next if port.strip.empty? || loopback.call(port)
-                puts "The accessory #{name} publishes #{port.inspect}. Bind it to loopback in config/deploy.yml, as in 127.0.0.1:<port>:<port>, then run kamal accessory reboot. Without a port, other containers still reach it on the kamal network."
+              env = accessory["env"] || {}
+              env = env["clear"] || {} if %w[clear secret tags].any? { |key| env.key?(key) }
+              # Only the server side of a file is in the command.
+              words = {
+                "volumes" => accessory["volumes"],
+                "files" => accessory["files"]&.map { |f| f.is_a?(Hash) ? f.values_at("remote", "options").join(":") : f.to_s.split(":", 2)[1] },
+                "directories" => accessory["directories"]&.map { |d| d.is_a?(Hash) ? d.values_at("local", "remote", "options").join(":") : d },
+                "labels" => accessory["labels"]&.keys,
+                "env.clear" => env.keys
+              }
+              name = name[/\A[\w.-]*/]
+              names.reject { |_, plain| plain }.each_key do |field|
+                puts "The accessory #{name} has a #{field} that is not a plain container name. Use only letters, digits, dots, dashes and underscores in config/deploy.yml, then run kamal accessory reboot."
               end
-              networks.map(&:to_s).each do |network|
-                next if network.match?(/\A[a-z0-9][a-z0-9_.-]*\z/i) && !network.casecmp?("host")
-                puts "The accessory #{name} uses the network #{network.inspect}. Host networking opens every port of the accessory on all addresses of the server. Remove the network from config/deploy.yml, or write the plain name of a Docker network, then run kamal accessory reboot."
+              ports.uniq.each do |field|
+                puts "The accessory #{name} publishes a port outside loopback, or in a form that this step does not accept, with #{field}. Bind it to loopback in config/deploy.yml, as in 127.0.0.1:<port>:<port>, then run kamal accessory reboot. Without a port, other containers still reach it on the kamal network."
+              end
+              networks.reject { |_, v| v.to_s.match?(/\A[a-z0-9][a-z0-9_.-]*\z/i) && !v.to_s.casecmp?("host") }.map(&:first).uniq.each do |field|
+                puts "The accessory #{name} uses the host network, or a network without a plain name, with #{field}. Host networking opens every port of the accessory on all addresses of the server. Remove the network from config/deploy.yml, or write the plain name of a Docker network, then run kamal accessory reboot."
               end
               options.each do |option|
-                puts "The accessory #{name} has the option #{option[/\A[\w-]*/].inspect} with a name or a value that can carry a second Docker flag. Write each flag as an option of its own in config/deploy.yml. Its name holds only a-z, 0-9 and dashes. Its value does not start with a dash or with a shell variable."
+                puts "The accessory #{name} has the option #{option[/\A[a-z0-9-]*/].inspect} with a name or a value that can carry a second Docker flag. Write each flag as an option of its own in config/deploy.yml. Its name holds only a-z, 0-9 and dashes. Its value does not start with a dash or with a shell variable."
+              end
+              words.reject { |_, list| (list || []).all? { |v| v.to_s.match?(word) } }.each_key do |field|
+                puts "The accessory #{name} has an entry in #{field} that can carry a second Docker flag. Kamal does not quote a volume, the path of a file or directory, or the name of a label or variable. Write it in config/deploy.yml without spaces, quotes or shell characters, then run kamal accessory reboot."
               end
             end
           ' <<<"$config")"
