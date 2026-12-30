@@ -62,13 +62,19 @@ for name in MARKER 'MARKER with spaces' 'MARKER from 198.51.100.9 port 1' 'MARKE
   cuts "sshd[1]: error: PAM: Authentication failure for illegal user $name from MARKER.example.com" \
     "sshd[1]: error: PAM: Authentication failure for illegal user [removed]"
   cuts "sshd[1]: Disconnecting invalid user $name $source: Change of username or service not allowed: ($name,ssh-connection) -> (deploy,ssh-connection) [preauth]" \
-    "sshd[1]: Disconnecting invalid user [removed] from $source"
+    "sshd[1]: Disconnecting [removed]"
+  cuts "sshd[1]: Invalid user x 198.51.100.9 port 1: Change of username or service not allowed: $name from $source" \
+    "sshd[1]: Invalid user [removed] from $source"
   cuts "sshd[1]: Disconnecting authenticating user root $source: Change of username or service not allowed: (root,ssh-connection) -> ($name,ssh-connection) [preauth]" \
     "sshd[1]: Disconnecting authenticating user root $source: Change of username or service not allowed: [removed]"
   cuts "login[1]: FAILED LOGIN (1) on '/dev/tty1' FOR '$name', Authentication failure" "login[1]: FAILED LOGIN (1) on '/dev/tty1' FOR [removed]"
 done
 cuts 'sshd[1]: input_userauth_request: invalid user MARKER [preauth]' 'sshd[1]: input_userauth_request: invalid user [removed]'
 cuts 'sshd[1]: input_userauth_request: invalid user MARKER FOR MARKER from MARKER [preauth]' 'sshd[1]: input_userauth_request: invalid user [removed]'
+# This message has no source address. One that a client types as its name must not become one.
+cuts 'sshd[1]: input_userauth_request: invalid user x :%MARKER port 1 [preauth]' 'sshd[1]: input_userauth_request: invalid user [removed]'
+cuts 'sshd[1]: input_userauth_request: invalid user x from 198.51.100.9 port 22 [preauth]' 'sshd[1]: input_userauth_request: invalid user [removed]'
+cuts 'sshd[1]: Invalid user x ::%MARKER port 1 from 203.0.113.5 port 54321' 'sshd[1]: Invalid user [removed] from 203.0.113.5 port 54321'
 cuts 'sshd[1]: pam_unix(sshd:auth): bad username [-MARKER]' 'sshd[1]: pam_unix(sshd:auth): bad username [removed]'
 cuts 'login[1]: pam_unix(login:auth): check pass; user (MARKER) unknown' 'login[1]: pam_unix(login:auth): check pass; user [removed]'
 cuts "login[1]: TOO MANY LOGIN TRIES (5) on '/dev/tty1' FOR 'MARKER FOR MARKER'" "login[1]: TOO MANY LOGIN TRIES (5) on '/dev/tty1' FOR [removed]"
@@ -77,8 +83,8 @@ cuts 'login[1]: FAILED LOGIN SESSION FROM tty1 FOR MARKER, Authentication failur
 cuts 'login[1]: cannot find user MARKER' 'login[1]: cannot find user [removed]'
 cuts "login[1]: invalid password for 'MARKER' on '/dev/tty1'" 'login[1]: invalid password for [removed]'
 
-for dir in /srv/MARKER '/srv/MARKER ; USER=MARKER' '/srv/MARKER ; COMMAND=MARKER ; USER=MARKER'; do
-  case "$dir" in *COMMAND*) user='' ;; *) user=' ; USER=root' ;; esac
+for dir in /srv/MARKER '/srv/MARKER ; USER=MARKER' '/srv/MARKER ; COMMAND=MARKER ; USER=MARKER' '/srv/a ; USER=MARKER ; COMMAND=x'; do
+  case "$dir" in *USER=*) user='' ;; *) user=' ; USER=root' ;; esac
   cuts "sudo:   deploy : TTY=pts/0 ; PWD=$dir ; USER=root ; COMMAND=/bin/echo MARKER" "sudo:   deploy : TTY=pts/0 ; PWD=[removed]$user"
   cuts "sudo:   deploy : TTY=pts/0 ; CHROOT=$dir ; PWD=/MARKER ; USER=root ; COMMAND=/bin/ls" "sudo:   deploy : TTY=pts/0 ; CHROOT=[removed]$user"
 done
