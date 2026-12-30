@@ -42,19 +42,21 @@ WARNING: Never place a Cloudflare challenge on `/up` or `/version.json`. Never t
 
 Do not expose an admin panel, debug UI or internal metrics endpoint on your public `proxy.host` without strong authentication. When an admin interface is for operators only, keep it off the public internet.
 
+The default tailnet policy gives admins TCP 22 on app servers only (`infra/modules/tailnet/main.tf`). Its TCP 443 grant is for the self-hosted Infisical server only. So the default policy does not allow tailnet HTTPS access to an app server.
+
 WARNING: Never run `tailscale funnel` for an admin interface. Funnel publishes the port to the public internet.
 
-1. Serve the admin interface on a separate internal port inside the container, not on the public `app_port`.
-2. Bind any published admin or accessory port to loopback only (`127.0.0.1:<port>:<port>`), never to `0.0.0.0` or a bare port number.
-3. Expose the loopback port on the tailnet with `tailscale serve` on the server, using the same pattern as [self-hosted-infisical.md](self-hosted-infisical.md).
+1. Change the tailnet policy in `infra/modules/tailnet/main.tf` first, with owner review. Add an admin-only grant for the tailnet HTTPS listener port (TCP 443 by default) on that server, plus matching policy `tests` that deny app CI tags and `tag:agent`. Apply that change before publishing the UI.
+2. Serve the admin interface on a separate internal port inside the container, not on the public `app_port`.
+3. Bind any published admin or accessory port to loopback only (`127.0.0.1:<local-port>:<container-port>`), never to `0.0.0.0` or a bare port number. Keep this local target port apart from the tailnet HTTPS listener port (TCP 443 by default).
+4. Proxy the local loopback port to the tailnet HTTPS listener with `tailscale serve`, using the same pattern as [self-hosted-infisical.md](self-hosted-infisical.md).
 
    ```sh
-   ssh root@<server> tailscale serve --bg <admin-port>
+   ssh root@<server> tailscale serve --bg <local-port>
    ssh root@<server> tailscale serve status
    ```
 
-4. Check `tailscale serve status` right after. Confirm that `Funnel` is off.
-5. Check your tailnet policy in `infra/modules/tailnet/main.tf` so only admins can reach that port, not app CI tags or `tag:agent`.
+5. Check `tailscale serve status` right after. Confirm that it serves on the tailnet HTTPS listener and that `Funnel` is off.
 
 ## Respect the deploy and database contract
 
