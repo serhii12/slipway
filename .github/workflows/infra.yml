@@ -305,6 +305,23 @@ jobs:
           tofu_version: ${{ inputs.tofu_version }}
           tofu_wrapper: false
 
+      # Cloudflare changes its ranges rarely. A stale list would block real visitors.
+      # This runs before the secrets arrive, because it needs none. The drift step
+      # sends the one ping of this job, so it takes this result and fails for it.
+      - name: Check the Cloudflare IP list
+        id: ips
+        if: hashFiles(format('{0}/cloudflare-ips.auto.tfvars.json', inputs.working_directory)) != ''
+        continue-on-error: true
+        run: |
+          want="$(jq -n \
+            --arg v4 "$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v4/ | grep -v '^$')" \
+            --arg v6 "$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v6/ | grep -v '^$')" \
+            '{cloudflare_ips: {ipv4: ($v4 | split("\n")), ipv6: ($v6 | split("\n"))}}' | jq -S .)"
+          if [ "$want" != "$(jq -S . cloudflare-ips.auto.tfvars.json)" ]; then
+            echo "::error::Cloudflare IP ranges changed. Run scripts/refresh-cloudflare-ips.sh and open a pull request."
+            exit 1
+          fi
+
       # A self-hosted Infisical listens on the tailnet only.
       - name: Join the tailnet to reach a self-hosted Infisical
         if: env.INFISICAL_URL != 'https://app.infisical.com'
@@ -342,6 +359,7 @@ jobs:
       - name: Detect drift
         env:
           GITHUB_TOKEN: ${{ env.GITHUB_READ_TOKEN }}
+          IP_LIST: ${{ steps.ips.outcome }}
         run: |
           ping_url="${HC_DRIFT_URL:-}"
           ping_url="${ping_url%/}"
@@ -351,6 +369,10 @@ jobs:
           set -e
           if [ "$rc" -eq 2 ]; then
             echo "::error::Drift: live infrastructure differs from the code."
+          fi
+          if [ "$rc" -eq 0 ] && [ "$IP_LIST" = failure ]; then
+            echo "::error::No drift, but the Cloudflare IP list check failed. See that step."
+            rc=1
           fi
           if [ -n "$ping_url" ]; then
             [ "$rc" -eq 0 ] || ping_url+=/fail
@@ -368,19 +390,6 @@ jobs:
           comm -13 "$ENV_BEFORE" <(compgen -e | sort) | while read -r name; do
             echo "$name=" >>"$GITHUB_ENV"
           done
-
-      # Cloudflare changes its ranges rarely. A stale list would block real visitors.
-      - name: Check the Cloudflare IP list
-        if: ${{ !cancelled() && hashFiles(format('{0}/cloudflare-ips.auto.tfvars.json', inputs.working_directory)) != '' }}
-        run: |
-          want="$(jq -n \
-            --arg v4 "$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v4/ | grep -v '^$')" \
-            --arg v6 "$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v6/ | grep -v '^$')" \
-            '{cloudflare_ips: {ipv4: ($v4 | split("\n")), ipv6: ($v6 | split("\n"))}}' | jq -S .)"
-          if [ "$want" != "$(jq -S . cloudflare-ips.auto.tfvars.json)" ]; then
-            echo "::error::Cloudflare IP ranges changed. Run scripts/refresh-cloudflare-ips.sh and open a pull request."
-            exit 1
-          fi
 
   apply:
     needs: check
