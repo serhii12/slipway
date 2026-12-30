@@ -45,6 +45,24 @@ receivers:
         format: docker
         add_metadata_from_filepath: false
 
+  # Logins, so the backend can alert on one that nobody expected. rsyslog writes
+  # this file on Ubuntu 24.04, and the mount of the host root already holds it.
+  # What it cannot show:
+  #   A Tailscale SSH session appears as a session of login or su. Only a root
+  #   shell also shows the tailnet IP.
+  #   The line that names the tailnet user or tag comes from tailscaled. It goes
+  #   to the journal and /var/log/syslog, and nothing here reads those.
+  #   Tailscale refuses a login before any session starts, so a refused one
+  #   leaves no line here.
+  #   Root on the server can stop the collector or edit the file.
+  file_log/auth:
+    include:
+      - /hostfs/var/log/auth.log
+    # A restart must not send old logins again. The lines written while the
+    # collector was down are lost to the backend.
+    start_at: end
+    include_file_path: true
+
   # The collector's own metrics, so a full export queue can raise an alert.
   prometheus/self:
     config:
@@ -164,6 +182,6 @@ service:
       processors: [memory_limiter]
       exporters: [otlp_http/backend]
     logs:
-      receivers: [otlp, file_log/containers]
+      receivers: [otlp, file_log/containers, file_log/auth]
       processors: [memory_limiter, redaction]
       exporters: [otlp_http/backend]
