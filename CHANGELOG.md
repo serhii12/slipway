@@ -6,6 +6,15 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 
 ### Changes that need action
 
+- Docs move: long `README.md` sections moved to separate files under `docs/`, so old `README.md#...` anchors are gone. Update any bookmark or link:
+  - deploy flow moved to [docs/deploy-flow.md](docs/deploy-flow.md)
+  - status, design limits, out-of-scope list and unverified list moved to [docs/status.md](docs/status.md)
+  - trust boundaries and server topology moved to [docs/access.md](docs/access.md)
+  - repo layout, workflow inputs, GitHub variables and OpenTofu variables moved to [docs/reference.md](docs/reference.md)
+  - immutable OIDC subject commands moved to [docs/oidc-subjects.md](docs/oidc-subjects.md)
+  - 26 platform setup steps moved to [docs/platform-setup.md](docs/platform-setup.md)
+  - 22 service adoption steps moved to [docs/add-an-app.md](docs/add-an-app.md)
+  - day-two tasks and infra and backup diagrams moved to [docs/operations.md](docs/operations.md)
 - Breaking: the deploy stops when an accessory in `config/deploy.yml` publishes a port that is not on loopback, with `port` or with `publish` or `publish-all` under `options`. Remove the port if only other containers use it. They reach the accessory on the `kamal` network. Else write `127.0.0.1:<port>:<port>` or `[::1]:<port>:<port>`. Then run `kamal accessory reboot <name>`, because a running container keeps its old port. Ports 80 and 443 of kamal-proxy stay as they are.
 - The service template runs the app with `cap-drop: ALL` and `security-opt: no-new-privileges:true`. New apps get both. For an existing app, copy the two lines to `servers.web.options` and deploy. The pre-deploy hook runs the migration with the same limits already. If the entrypoint of your image runs `chown` or changes the user as root, set `USER` in the Dockerfile first.
 - App names must not end in `-app`, `-owner` or `-backup`. `scripts/app-database.sh` and the deploy, rollback and drill workflows refuse such a name. The group role of such an app has the name of a login role of another app.
@@ -122,6 +131,9 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 
 ### Added
 
+- New guides: [docs/security.md](docs/security.md) (16-item hardening checklist), [docs/alerts.md](docs/alerts.md) (alerts, telemetry rules, provider 2FA and delivery tests) and [docs/app-contract.md](docs/app-contract.md) (non-root containers, per-route rate limits, Turnstile and private admin routes).
+- Community files and README assets: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) (Contributor Covenant 3.0), GitHub YAML issue forms under `.github/ISSUE_TEMPLATE/` (`1-bug.yml`, `2-idea.yml`, `3-question.yml` and updated `config.yml`), updated `.github/pull_request_template.md`, [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and light and dark README banner SVGs under `.github/assets/`.
+- `tests/docs-links.sh` checks relative Markdown links and heading anchors in CI.
 - The shared collector reads `/var/log/auth.log` of the server and sends it to the logs backend, through the same redaction as the other logs. To get it, copy `templates/platform/otel/collector.yaml` again and run `kamal accessory reboot otel -d <server>`. User names and IP addresses of logins then leave the server. The file does not name the tailnet user of a Tailscale SSH login. The comment in the template lists the limits.
 - `scripts/new-app.sh` does the file work for a new app: it copies the service templates, fills them in, pins them and prints the entry for `apps.auto.tfvars.json`. It is a dry run until you pass `--write`. See [docs/add-an-app.md](docs/add-an-app.md). It never prints the text of a file that exists in the target. `tests/new-app.sh` tests it.
 - `scripts/plan-guard.sh` checks every infra plan before the apply. `tests/plan-guard.sh` tests it. On a pull request, it only warns about a change that one named manual run can apply. It refuses to replace or delete a server that is still locked, a named run without exactly one matching change, a new server without a new tailnet key, and a weaker lock on the same bucket under any resource name.

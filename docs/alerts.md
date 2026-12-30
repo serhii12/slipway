@@ -18,7 +18,15 @@ Nothing in this kit has run on real accounts yet. No live alert has reached a hu
 
 ## Alert rules to create in your telemetry backend
 
-`platform-otel` ships host metrics, Docker container stats, container logs, app traces and metrics, and collector self-metrics to your telemetry backend. The collector reads the server auth log and forwards it to the same backend.
+`platform-otel` ships host metrics, Docker container stats, container logs, app traces and metrics, and collector self-metrics to your telemetry backend. The collector also reads `/var/log/auth.log` from the server through the `/hostfs` mount (`file_log/auth`, `start_at: end`) and sends it through the same redaction pipeline to your logs backend.
+
+These limits apply to `/var/log/auth.log` (see the comments in `templates/platform/otel/collector.yaml`):
+
+- A Tailscale SSH session shows up as a `login` or `su` line. Only a root shell also shows the tailnet IP.
+- The file does not name the tailnet user or tag. `tailscaled` writes that line to the journal and `/var/log/syslog`, and the collector reads neither.
+- A refused Tailscale SSH login leaves no line in `/var/log/auth.log`, because Tailscale refuses it before any session starts.
+- User names and IP addresses of logins leave the server and go to your logs backend.
+- Root on the server can stop the collector or edit `/var/log/auth.log`. Lines written while the collector is down are not sent on restart.
 
 Create alert rules in your telemetry backend for these events:
 
@@ -61,6 +69,7 @@ WARNING: Testing live alerts can page people or send test failures to production
 
 ## What Slipway does not alert on
 
+- Refused Tailscale SSH logins and tailnet user or tag names (none appear in `/var/log/auth.log`).
 - Provider account logins, billing spikes, console changes or new API tokens at GitHub, Hetzner, Cloudflare, Tailscale or Infisical (unless you turn on the provider alerts above).
 - Secret reads or edits inside a self-hosted Infisical without a paid license (no audit log).
 - Origin CA certificate expiry (Cloudflare sends no expiry notice).

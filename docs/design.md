@@ -215,6 +215,8 @@ So `/up` is a readiness check. It returns 200 only after the schema is current a
 
 Kamal 2.13.0 requires kamal-proxy 0.10.5 and refuses accessory ports without a bind address [20]. Slipway publishes no public accessory port. Only the self-hosted Infisical server binds `127.0.0.1:8080` on loopback. Run `kamal proxy reboot` once per server after the upgrade.
 
+Before `kamal deploy`, `.github/workflows/deploy.yml` inspects `kamal config` and stops if any accessory publishes a port outside loopback (`127.0.0.1` or `[::1]`). It checks both `port` and every option under `options` whose name contains `publish`, such as `publish` or `publish-all`. Known gaps: the check does not cover an accessory with `network: host`, it does not check `publish` under a server role's `options`, and `.github/workflows/rollback.yml` has no port check.
+
 Automatic Let's Encrypt in Kamal works for one server only [17]. Slipway serves a Cloudflare Origin CA certificate instead, and the zone runs in Full (strict) mode, which checks it [21].
 
 ### Apps on one zone share one TLS key
@@ -236,6 +238,8 @@ Each app has its own Kamal `service` name and its own `proxy.host`. The `app` in
 ## One Postgres per server
 
 Each server runs one Postgres 18, `platform-db`, and one OpenTelemetry collector, `platform-otel`. Every app on that server uses both. Before this change, each app had its own Postgres and its own collector, about 2 GB of memory limits per app.
+
+`platform-otel` also ships `/var/log/auth.log` from the read-only `/hostfs` mount (`file_log/auth`, `start_at: end`) to the logs backend through the same redaction processor as container logs. That lets your backend alert on unexpected server logins, with known limits: Tailscale SSH sessions appear as `login` or `su` lines without the tailnet user name, refused Tailscale SSH attempts leave no line there, user names and IP addresses of logins leave the server for the logs backend, and root on the server can stop the collector or edit the file. See [alerts.md](alerts.md).
 
 ### What runs where
 
