@@ -33,7 +33,7 @@ Create alert rules in your telemetry backend for these events:
 1. **SSH and server logins:** alert on repeated authentication failures, unexpected user logins or root logins in the server auth log.
 2. **Disk space:** alert when root filesystem usage crosses 80% (warning) and 90% (critical).
 3. **Memory pressure:** alert when server memory stays high or a container approaches its memory cap.
-4. **Container restarts:** alert when `platform-db`, `platform-otel`, `kamal-proxy` or an app container restarts repeatedly.
+4. **Container restarts:** `templates/platform/otel/collector.yaml` uses `docker_stats` defaults, where `container.restarts` and `container.uptime` are off. To alert on restarts of `platform-db`, `platform-otel`, `kamal-proxy` or an app container, enable `container.restarts` in `docker_stats` and validate the collector config first. Without that change, alert on repeated startup lines in the Docker logs that `file_log/containers` already ships.
 5. **App error spikes:** alert on sustained HTTP 5xx responses or error trace bursts per `service.name`.
 6. **Collector queue health:** alert when the collector's own Prometheus metrics show a full export queue or dropped items.
 
@@ -63,7 +63,7 @@ WARNING: Testing live alerts can page people or send test failures to production
 
 3. **Failure ping test:** create a temporary throwaway check in Healthchecks.io with the same alert channel, send a `/fail` ping with `curl`, confirm the alert arrives and then delete the throwaway check.
 4. **Restore drill test:** run the `restore-drill` workflow by hand in the service repo. Confirm the log prints `Drill passed` and the drill check in Healthchecks.io shows a ping from the same run.
-5. **Drift test:** trigger or inspect the nightly drift job in the infra repo. Confirm `HC_DRIFT_URL` updates when healthy and that GitHub sends a failure notice when a run fails.
+5. **Drift test:** inspect the next scheduled nightly drift run in the infra repo. The infra caller template exposes only `plan` and `apply` for manual runs, so drift runs on its schedule. Confirm `HC_DRIFT_URL` updates when healthy and that GitHub sends a failure notice when a run fails.
 6. **UptimeRobot test:** send a test alert from your UptimeRobot alert contact settings. Confirm a person receives it.
 7. **Telemetry backend test:** confirm host metrics, container stats, app telemetry and server auth log entries appear in your backend. Trigger each alert rule with a test threshold and confirm a person receives the alert.
 

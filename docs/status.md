@@ -13,11 +13,13 @@ The workflows of this repo run these tests on every pull request, except the las
 | Run one drill at a time on a server, and fail a drill that cannot clean up | [tests/restore-drill.sh](../tests/restore-drill.sh) |
 | Keep each Postgres role in its own app's database, over TLS only, with no superuser login over the network | [tests/backup-restore.sh](../tests/backup-restore.sh) |
 | Make an app's database and roles, rotate their passwords and refuse a wrong URL | [tests/backup-restore.sh](../tests/backup-restore.sh), [tests/app-database.sh](../tests/app-database.sh) |
-| Build or reuse an image, and refuse one with a wrong label or digest. `gh` and Kamal are stand-ins. | [tests/deploy-image.sh](../tests/deploy-image.sh) |
+| Build or reuse an image, refuse one with a wrong label or digest, and refuse an accessory port outside loopback. `gh` and Kamal are stand-ins. | [tests/deploy-image.sh](../tests/deploy-image.sh) |
 | Refuse a rollback across common forms of a migration that can break the old code | [tests/rollback-guard.sh](../tests/rollback-guard.sh) |
 | Refuse a plan that deletes a backup or weakens its lock, or that unlocks, resizes, replaces or deletes a server without the named run | [tests/plan-guard.sh](../tests/plan-guard.sh) |
 | Forget the bucket of a retired app, and delete neither the bucket nor its lock | [infra/modules/r2-backups/tests/retire.sh](../infra/modules/r2-backups/tests/retire.sh) |
 | Refuse a trust rule with a wildcard or without an ID, one repo for two apps, and an app on the Infisical server | [infra/modules/tailnet/tests/policy.tftest.hcl](../infra/modules/tailnet/tests/policy.tftest.hcl) |
+| Render Hetzner firewall rules (TCP 80 and 443 from Cloudflare, optional UDP 41641, no port 22) and the `00-slipway.conf` sshd drop-in lines, with mock providers | [infra/modules/hetzner-server/tests/server.tftest.hcl](../infra/modules/hetzner-server/tests/server.tftest.hcl) |
+| Render proxied Cloudflare DNS records, Full (strict) TLS, managed WAF rulesets, edge rate limit and optional Authenticated Origin Pulls, with a mock provider | [infra/modules/cloudflare-dns/tests/edge.tftest.hcl](../infra/modules/cloudflare-dns/tests/edge.tftest.hcl) |
 | Pin a service repo or infra repo to one Slipway commit on the default branch | [tests/pin-slipway.sh](../tests/pin-slipway.sh) |
 | Fill in the files of a new app, and refuse a bad name, a repo without IDs and a symlink. `gh` is a stand-in. | [tests/new-app.sh](../tests/new-app.sh) |
 | Deploy, roll back, back up, drill and restore on one local machine, with two apps. A person runs this. CI does not. | [tests/e2e/README.md](../tests/e2e/README.md) |
@@ -50,7 +52,7 @@ The workflows of this repo run these tests on every pull request, except the las
 | Sign images of a private repo on GitHub Free, Pro or Team | [design.md](design.md#every-image-has-a-signed-provenance-and-an-sbom) |
 | Put two apps in one repo | [infra/modules/tailnet/variables.tf](../infra/modules/tailnet/variables.tf) |
 | Delete a backup bucket, its lock or its lifecycle rule through OpenTofu | [infra/modules/r2-backups/main.tf](../infra/modules/r2-backups/main.tf) |
-| Run the drill workflow for a self-hosted Infisical. A person runs that drill. | [self-hosted-infisical.md](self-hosted-infisical.md#restore-infisical) |
+| Run the drill workflow for a self-hosted Infisical. A person runs that drill. | [self-hosted-infisical.md](self-hosted-infisical.md#drill-the-infisical-backup) |
 | Serve apps from two Cloudflare zones in one environment, unless you change its `main.tf` | [infra/envs/prod/main.tf](../infra/envs/prod/main.tf) |
 | Update the files that you copied from `templates/` with the pin script. It moves pins only. | [scripts/pin-slipway.sh](../scripts/pin-slipway.sh) |
 | See a change by hand, or more than one plan, in the plan guard | [scripts/plan-guard.sh](../scripts/plan-guard.sh) |

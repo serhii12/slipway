@@ -88,7 +88,7 @@ These values start the self-hosted Infisical server (`templates/infisical/.kamal
 | `HC_PING_URL`, `HC_DRILL_URL` | platform owner | Healthchecks.io checks for Infisical backups and drills | only after a leak |
 | Infisical `AGE_IDENTITY` (offline copy) | platform owner | decrypts every dump of the Infisical database | 365 days after creation |
 
-`KAMAL_REGISTRY_PASSWORD` in `templates/infisical/.kamal/secrets` takes a short-lived `gh auth token` from your shell and needs no rotation.
+`KAMAL_REGISTRY_PASSWORD` in `templates/infisical/.kamal/secrets` reads your current GitHub CLI credential from `gh auth token`. Its lifetime depends on how you logged in to `gh`. Always run `kamal registry logout` after booting or rebooting accessories.
 
 ## Operator SSH key
 
@@ -173,14 +173,17 @@ Do not remove the app from `apps.auto.tfvars.json` to cut off its CI. That delet
 
 ### The age identity
 
-Each app has its own age key. Old dumps stay encrypted to the old key until they expire after 42 days. An age identity file can hold several keys, so the drill keeps working.
+Each app has its own age key. By default, R2 locks each dump for 35 days and expires it after 42 days (`lock_days` and `expire_days` in `infra/modules/r2-backups/variables.tf`). An age identity file can hold several keys, so old dumps stay readable until they expire.
+
+WARNING: Rebooting a backup accessory is a change on a live server. Stop and ask the owner before step 5.
 
 1. Create a new key: `age-keygen -o new.txt`. Note the public key that it prints.
-2. In the Infisical project `<app>-drill`, set `AGE_IDENTITY` to the new secret key line, then the old secret key line, on two lines.
-3. Set `AGE_RECIPIENT` in the app's `config/deploy.yml` to the new public key. Merge the change.
-4. Reboot the backup accessory as in the database procedure, step 5.
-5. After 42 days, remove the old line from `AGE_IDENTITY`.
-6. Delete `new.txt`.
+2. Save the new secret key line in your offline copy in your password manager, alongside the old key line. Confirm you can read both lines back before you go on.
+3. In the Infisical project `<app>-drill`, set `AGE_IDENTITY` to the new secret key line, then the old secret key line, on two lines. Delete `new.txt` once both copies are saved and checked.
+4. Set `AGE_RECIPIENT` in the app's `config/deploy.yml` to the new public key. Merge the change.
+5. Reboot the backup accessory as in [A database password](#a-database-password), step 5.
+6. Keep the old key in both Infisical and your offline copy while any dump made with it can still be needed (at least `expire_days`, 42 days by default).
+7. Once no dump needs the old key, remove the old line from `AGE_IDENTITY` in Infisical and from your offline copy.
 
 ### The OpenTofu state passphrase
 
@@ -205,9 +208,10 @@ Cloudflare sends no notice before an Origin CA certificate expires. Track its ex
 
 1. In Cloudflare, create a new Origin CA certificate for the app host (or for the zone if you share one).
 2. Update `CLOUDFLARE_ORIGIN_CERT` and `CLOUDFLARE_ORIGIN_KEY` in the Infisical project `<app>`. If you share one zone certificate, update every app project on that zone.
-3. Stop and ask the owner before deploying. Then re-run the last deploy workflow for each updated app. With `attest: true`, it reuses the verified image. With `attest: false`, it rebuilds the commit.
-4. Run the `release-check` skill on each updated app. Confirm that the public URL answers 200 on `/up` and `/version.json`.
-5. Revoke the old Origin CA certificate in Cloudflare.
+3. Read the verified live SHA of each updated app from `https://<app host>/version.json` (or from the server as in [restore.md](restore.md#procedure), step 9.3).
+4. Stop and ask the owner before deploying. For each updated app, run the `deploy` workflow by hand on `main` with `sha` set to that live SHA. Do not rely on a re-run of the last workflow run. With `attest: true`, it reuses the verified image. With `attest: false`, it rebuilds that commit.
+5. Run the `release-check` skill on each updated app. Confirm that the public URL answers 200 on `/up` and `/version.json`.
+6. Revoke the old Origin CA certificate in Cloudflare.
 
 ### Telemetry backend token (`OTEL_BACKEND_TOKEN`)
 
@@ -263,10 +267,12 @@ Leave `TF_VAR_origin_pull_certificate` unset unless your origin verifies client 
 
 Rotate `HC_PING_URL`, `HC_DRILL_URL` or `HC_DRIFT_URL` only after a leak. Someone with a ping URL can send fake green pings or trigger false alerts.
 
-1. In Healthchecks.io, create a replacement check with the same period, grace time and alert integrations.
-2. Update the leaked URL in Infisical: `HC_PING_URL` or `HC_DRILL_URL` in `<app>`, or `HC_DRIFT_URL` in `slipway-infra-plan`. For a self-hosted Infisical check, update your password manager.
-3. Apply the new URL:
-   - For `HC_PING_URL`: reboot `<app>-backup` (as in [A database password](#a-database-password), step 5), then run a manual backup and confirm the new check receives a ping.
-   - For `HC_DRILL_URL`: run the `restore-drill` workflow by hand and confirm the new check receives a ping.
-   - For `HC_DRIFT_URL`: run the `infra` workflow drift job (or wait for the next nightly run) and confirm the new check receives a ping.
-4. Delete the leaked check in Healthchecks.io.
+WARNING: Rebooting a backup accessory is a change on a live server. Stop and ask the owner first.
+
+1. In Healthchecks.io, create a new check with the same period, grace time and alert channels.
+2. Update the leaked URL in Infisical. Change `HC_PING_URL` or `HC_DRILL_URL` in `<app>`, or `HC_DRIFT_URL` in `slipway-infra-plan`. For a self-hosted Infisical, update your password manager instead.
+3. Apply the new URL and confirm the new check gets a ping:
+   - For `HC_PING_URL`: reboot `<app>-backup` (as in [A database password](#a-database-password), step 5) or `infisical-backup` from `infisical/`. Then run a manual backup and confirm the new check gets the ping.
+   - For `HC_DRILL_URL`: reboot `<app>-backup` or `infisical-backup` first, because the container reads both URLs from its env at boot. Then run the app's `restore-drill` workflow, or the manual Infisical drill ([self-hosted-infisical.md](self-hosted-infisical.md#drill-the-infisical-backup)). Confirm the new check gets the ping.
+   - For `HC_DRIFT_URL`: wait for the next scheduled nightly drift run and confirm the new check gets the ping. The infra caller template runs drift on a schedule only, not in a manual run.
+4. Delete the leaked check in Healthchecks.io only after the new check gets a ping.
