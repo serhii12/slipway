@@ -13,6 +13,7 @@
 - [Platform setup](docs/platform-setup.md): 26 one-time steps to set up the platform
 - [Add an app](docs/add-an-app.md): 22 steps to adopt Slipway in a new service repo
 - [Operations](docs/operations.md): day-two tasks, named infra run diagram and backup/restore diagram
+- [App contract](docs/app-contract.md): non-root containers, per-route rate limits, Turnstile, private admin listeners and runtime contract
 - [Design](docs/design.md): the reason for each rule, with public sources
 - [Restore](docs/restore.md): restore a production database from an encrypted dump
 - [Host replacement](docs/host-replacement.md): unlock, replace, resize or remove a server through the infra workflow, with steps for a failed replacement, a tainted server and the server of a self-hosted Infisical
