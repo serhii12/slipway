@@ -13,6 +13,7 @@
 - [Platform setup](docs/platform-setup.md): 26 one-time steps to set up the platform
 - [Add an app](docs/add-an-app.md): 22 steps to adopt Slipway in a new service repo
 - [Operations](docs/operations.md): day-two tasks, named infra run diagram and backup/restore diagram
+- [Security](docs/security.md): 16-item hardening checklist mapping what Slipway does, what you do and what is not verified live
 - [App contract](docs/app-contract.md): non-root containers, per-route rate limits, Turnstile, private admin listeners and runtime contract
 - [Alerts](docs/alerts.md): backup, drill, drift, uptime, telemetry and provider alerts, delivery tests and gaps
 - [Design](docs/design.md): the reason for each rule, with public sources
