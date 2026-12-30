@@ -213,7 +213,7 @@ kamal-proxy calls `GET /up` on the new container once per second and moves traff
 
 So `/up` is a readiness check. It returns 200 only after the schema is current and the database answers. In production, `.kamal/hooks/pre-deploy` runs the migrations as `<db>_owner` in a container of its own, before the new app container starts [74]. The app container holds only the `<db>_app` URL. That role has no DDL rights, so the app must not migrate at start on the server. The smoke test in CI runs no hook and gives the image one superuser URL to an empty database. An image whose `/up` needs the schema may apply pending migrations at start there. When nothing is pending, its start must run no DDL. `/up` checks no cache and no third-party API. A readiness check that depends on a shared service can pull every instance out of routing at once [19].
 
-Kamal 2.13.0 requires kamal-proxy 0.10.5 and refuses accessory ports without a bind address [20]. Slipway publishes no accessory port. Run `kamal proxy reboot` once per server after the upgrade.
+Kamal 2.13.0 requires kamal-proxy 0.10.5 and refuses accessory ports without a bind address [20]. Slipway publishes no public accessory port. Only the self-hosted Infisical server binds `127.0.0.1:8080` on loopback. Run `kamal proxy reboot` once per server after the upgrade.
 
 Automatic Let's Encrypt in Kamal works for one server only [17]. Slipway serves a Cloudflare Origin CA certificate instead, and the zone runs in Full (strict) mode, which checks it [21].
 
@@ -235,7 +235,7 @@ Each app has its own Kamal `service` name and its own `proxy.host`. The `app` in
 
 ## One Postgres per server
 
-Each server runs one Postgres 18.7, `platform-db`, and one OpenTelemetry collector, `platform-otel`. Every app on that server uses both. Before this change, each app had its own Postgres and its own collector, about 2 GB of memory limits per app.
+Each server runs one Postgres 18, `platform-db`, and one OpenTelemetry collector, `platform-otel`. Every app on that server uses both. Before this change, each app had its own Postgres and its own collector, about 2 GB of memory limits per app.
 
 ### What runs where
 
@@ -303,7 +303,7 @@ A Docker memory limit is a cap. When the caps add up to less than the RAM, no co
 |---|---|---|
 | Host: kernel, Docker, Tailscale, kamal-proxy, page cache floor | 2,048 MiB | 2,048 MiB |
 | `platform-db`, `platform-otel` | none | 4,096 + 512 = 4,608 MiB |
-| Each app | web 512 + db 1,024 + backup 256 + collector 256 (as in Keelson) = 2,048 MiB | web 512 + backup 128 = 640 MiB |
+| Each app | web 512 + db 1,024 + backup 256 + collector 256 = 2,048 MiB | web 512 + backup 128 = 640 MiB |
 | Apps on 16 GB (16,384 MiB) | (16,384 - 2,048) / 2,048 = 7 | (16,384 - 2,048 - 4,608) / 640 = 15.2, so 15 |
 
 At 15 apps, Postgres must also fit their connections. 15 apps with a pool of 10 each, plus a backup and a migration connection each, use about 180 of the 200 connections.

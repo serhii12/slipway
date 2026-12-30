@@ -1,6 +1,6 @@
 # Slipway
 
-> Slipway is a shared deploy kit for small web apps on one Hetzner server behind Cloudflare. Each app lives in its own repo, and service repos call its reusable GitHub Actions workflows pinned by commit SHA. It builds an image once per commit, smoke-tests that exact image, deploys it with Kamal over Tailscale SSH with per-app secrets from Infisical through OIDC, and proves the public URL serves the SHA. Each server runs one shared Postgres and one OpenTelemetry collector. Each app has its own database, roles, backup container, R2 bucket and age key, with a nightly backup and a monthly restore drill.
+> Slipway is a shared deploy kit for small web apps on one Hetzner server behind Cloudflare. Each app lives in its own repo, and service repos call its reusable GitHub Actions workflows pinned by commit SHA. With `attest: true` (default), it builds an image once per commit and reuses verified images. With `attest: false`, it builds every run. It smoke-tests the image, deploys it with Kamal over Tailscale SSH with per-app secrets from Infisical through OIDC, and proves `/version.json` and `/up` return 200 with the SHA. Each server runs one shared Postgres and one OpenTelemetry collector. Each app has its own database, roles, backup container, R2 bucket and age key, with a nightly backup and a monthly restore drill. Built and tested with local stand-ins. Not yet run on real accounts.
 
 ## Docs
 
@@ -9,7 +9,7 @@
 - [Restore](docs/restore.md): restore a production database from an encrypted dump
 - [Host replacement](docs/host-replacement.md): unlock, replace, resize or remove a server through the infra workflow, with steps for a failed replacement, a tainted server and the server of a self-hosted Infisical
 - [Retire an app](docs/retire-an-app.md): cut off an app's CI in an emergency, or retire the app and keep its backups
-- [Secret rotation](docs/secret-rotation.md): every secret with owner, scope, rotate-by date and procedure
+- [Secret rotation](docs/secret-rotation.md): secret inventory, owners, scopes, rotation intervals and procedures
 - [Self-hosted Infisical](docs/self-hosted-infisical.md): run the open-source Infisical on the tailnet before the second app
 - [AGENTS.md](AGENTS.md): rules for coding agents that change this repo
 - [Changelog](CHANGELOG.md): what each change means for a repo that moves its pin
@@ -30,6 +30,7 @@
 - [pin-slipway.sh](scripts/pin-slipway.sh): pins a caller repo to one Slipway commit
 - [rollback-guard.sh](scripts/rollback-guard.sh): refuses a rollback across a migration that can break the old code
 - [plan-guard.sh](scripts/plan-guard.sh): refuses a plan that harms a server without a named manual run, or that deletes a backup or weakens its lock
+- [output-summary.sh](scripts/output-summary.sh): formats OpenTofu apply outputs into a job summary table and JSON block for app repos
 - [check-pins.sh](scripts/check-pins.sh): fails when two copies of the Postgres image, Syft, OpenTofu or an action pin differ
 - [app-database.sh](scripts/app-database.sh): makes one app's database and roles on the shared Postgres
 - [Kamal lockfile](kamal/Gemfile.lock): the Kamal version and its gems with checksums

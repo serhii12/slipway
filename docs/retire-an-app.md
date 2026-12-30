@@ -130,9 +130,9 @@ The bucket still exists, so OpenTofu cannot create it. Import it first. The Clou
    ssh deploy@<server> "docker exec <app>-backup sh -c 'rclone lsf --use-server-modtime --format tp --include \"*.dump.age\" \"r2:\$R2_BUCKET/<app>/\"'" | sort | tail -n 5
    ```
 
-   If no dump was left to restore, the database has no migrations table yet, and the backup fails. Then do this step after the first deploy, README step 18.
+   If no dump was left to restore, the database has no migrations table yet, and the backup fails. Then do this step after the first deploy, README steps 18 and 19.
 
    The backup check in Healthchecks.io must show a ping from this run. If the run failed or the ping is missing, stop. The app has no working backup.
 
 9. Resume the app's checks in Healthchecks.io and UptimeRobot. The retirement paused them. UptimeRobot reports the app as down until the first deploy is live. Only now is the backup monitoring restored. Not run live.
-10. Go on with the README, "Adopt Slipway in a new service", from step 13, the GitHub variables. Skip steps 16 and 17. The retirement kept the app's database, and step 7 above did the backup accessory. Finish steps 6 and 9 above before the first deploy, step 18.
+10. Go on with the README, "Adopt Slipway in a new service", from step 13, the GitHub variables. Skip steps 16 and 17. The retirement kept the app's database, and step 7 above did the backup accessory. Finish steps 6 and 9 above before the first deploy, steps 18 and 19.

@@ -1,8 +1,8 @@
 # Secret rotation
 
-Every secret value lives in Infisical. GitHub holds only identifiers. OpenTofu reads provider tokens from the environment and stores none of them in code.
+Almost every secret value lives in Infisical. The bootstrap secrets of a self-hosted Infisical live in your password manager instead, because they start Infisical itself. GitHub holds only identifiers. OpenTofu reads provider tokens from the environment and stores none of them in code.
 
-Rotating an app secret is one Infisical edit and one redeploy. It needs no infrastructure apply.
+Rotating a simple app secret is one Infisical edit and one redeploy, with no infrastructure apply. Database passwords, R2 backup tokens and age keys take extra steps, listed in [Procedures](#procedures).
 
 ## Rules
 

@@ -1,22 +1,22 @@
 # Slipway
 
-Slipway is a shared deploy kit for small web apps on one Hetzner server behind Cloudflare. Every service repo calls its reusable workflows. A commit becomes a verified, backed-up service with no deploy panel and no long-lived secret in GitHub.
+Slipway is a shared deploy kit for small web apps on one Hetzner server behind Cloudflare. Every service repo calls its reusable workflows. With `attest: true` (the default), a commit becomes a verified, backed-up app with no deploy panel and no long-lived secret in GitHub. With `attest: false`, it skips image signing and verification.
 
-Each app lives in its own GitHub repo. Every trust rule names one repo by its immutable IDs, so a monorepo would put every app behind the same trust. Slipway does not support a monorepo of apps.
+Each app lives in its own GitHub repo. Every caller repo trust rule names one repo by its immutable IDs, so a monorepo would put every app behind the same trust. Slipway does not support a monorepo of apps. The `job_workflow_ref` claim still names the Slipway repo by owner and name.
 
-Each server runs one shared Postgres 18.7 and one OpenTelemetry collector for the apps on it. Each app has its own database, its own 3 roles, its own backup container, R2 bucket and age key. [docs/design.md](docs/design.md#one-postgres-per-server) tells what that isolates and what it does not.
+Each server runs one shared Postgres 18 and one OpenTelemetry collector for the apps on it. Each app has its own database, its own 3 roles, its own backup container, R2 bucket and age key. [docs/design.md](docs/design.md#one-postgres-per-server) tells what that isolates and what it does not.
 
 Each deploy does these steps:
 
-1. Build the image once, tagged with the full commit SHA. A later run of the same commit reuses the image if its provenance verifies.
+1. Build the image once, tagged with the full commit SHA. With `attest: true`, a later run of the same commit reuses the image if its provenance verifies. With `attest: false`, every run builds again.
 2. Run that exact image against an empty Postgres. It must answer 200 on `/up` and report the SHA on `/version.json`.
 3. Push the tested image to GHCR.
-4. Write an SBOM of the pushed digest. Sign build provenance and the SBOM as GitHub artifact attestations.
-5. Verify the provenance of that digest. A failed check stops the deploy.
+4. With `attest: true`, write an SBOM of the pushed digest. Sign build provenance and the SBOM as GitHub artifact attestations.
+5. With `attest: true`, verify the provenance of that digest. A failed check stops the deploy.
 6. Install Kamal from a lockfile with checksums.
 7. Join the tailnet and read the app secrets, both with GitHub OIDC.
 8. Run `kamal deploy` with that SHA. Its pre-deploy hook migrates the database as the owner role. kamal-proxy moves traffic only after `/up` answers with a 2xx. Answer exactly 200, because the checks in steps 2 and 9 accept nothing else.
-9. Remove the secrets from the job, then poll the public `/version.json` until it reports the SHA.
+9. Remove the secrets from the job. Then poll the public `/version.json` and `/up` until both answer 200 and `/version.json` reports the SHA.
 
 ```mermaid
 flowchart TD
@@ -47,7 +47,7 @@ flowchart TD
   MIG --> PROXY{"Does the new container answer 2xx on /up?"}
   PROXY -- "no" --> OLD["The job fails. An old container keeps the traffic"]
   PROXY -- "yes" --> SW["kamal-proxy moves the traffic. The job drops the secrets"]
-  SW --> PUB["Poll the public URL for 200 and the SHA"]
+  SW --> PUB["Poll /version.json and /up until both answer 200 and the SHA matches"]
 ```
 
 Built and tested with local stand-ins. Not yet run on real accounts.
@@ -128,7 +128,7 @@ The workflows of this repo run these tests on every pull request, except the las
 | Upgrades of Docker on a server | [infra/modules/hetzner-server/cloud-init.yaml](infra/modules/hetzner-server/cloud-init.yaml) |
 | Upgrades to a new Postgres major | [.github/dependabot.yml](.github/dependabot.yml) |
 | Upgrades of a self-hosted Infisical | [docs/self-hosted-infisical.md](docs/self-hosted-infisical.md#upgrades) |
-| The approval of a deploy, rollback, restore, payment or data delete that an agent proposes | [AGENTS.md](AGENTS.md#stop-and-ask) |
+| The approval of a deploy, rollback, restore, reboot, payment, data delete or live account change that an agent proposes | [AGENTS.md](AGENTS.md#stop-and-ask) |
 
 ## What is in this repo
 
@@ -151,6 +151,7 @@ The workflows of this repo run these tests on every pull request, except the las
 | `scripts/app-name.sh` | The rules for app names, which `new-app.sh` and `app-database.sh` share |
 | `scripts/app-database.sh` | Makes or updates one app's database and roles on the shared Postgres |
 | `scripts/plan-guard.sh` | Refuses an infra plan that harms a server or a backup without a named manual run |
+| `scripts/output-summary.sh` | Formats OpenTofu apply outputs into a job summary table and JSON block for app repos |
 | `scripts/pin-slipway.sh` | Pins a service repo or infra repo to one Slipway commit |
 | `scripts/rollback-guard.sh`, `scripts/rollback-rules.pl` | Refuses a rollback across a migration that can break the old code |
 | `scripts/check-pins.sh` | Fails when two copies of the Postgres image, Syft, OpenTofu or an action pin differ |
@@ -211,7 +212,7 @@ Limits: the arrows of the self-hosted Infisical exist only if you run one. App B
 
 ## Values that you set
 
-Slipway hardcodes no account. You set these values.
+Slipway hardcodes no account in its workflows, templates or infra code. You set these values.
 
 | Value | Where you set it |
 |---|---|
@@ -250,7 +251,7 @@ Slipway hardcodes no account. You set these values.
 
 ## Find the OIDC subject of a repo
 
-GitHub gives repos created after 15 July 2026 an OIDC subject that holds the owner ID and the repo ID. The names can change, but the IDs cannot. Every trust rule in Slipway uses this form.
+GitHub gives repos created after 15 July 2026 an OIDC subject that holds the owner ID and the repo ID. The names can change, but the IDs cannot. Every caller repo trust rule in Slipway uses this form. The `job_workflow_ref` claim still names the Slipway repo by owner and name.
 
 1. Read the IDs of the repo:
 
@@ -280,7 +281,7 @@ Only the plan subject has a wildcard, and only after the repo ID. The plan ident
 
 ## Set up the platform once
 
-Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pins.sh` need bash 4 or newer. On macOS, run `brew install bash`. The infra code needs OpenTofu 1.12 or newer. The infra workflow installs its own. Keep the filled-in infra files in a private repo. Account IDs are not secrets, but they map your setup.
+Do these steps once per platform. `scripts/pin-slipway.sh`, `scripts/check-pins.sh`, `scripts/new-app.sh` and `scripts/rollback-guard.sh` need bash 4 or newer. On macOS, run `brew install bash`. The infra code needs OpenTofu 1.12 or newer. The infra workflow installs its own. Keep the filled-in infra files in a private repo. Account IDs are not secrets, but they map your setup.
 
 1. Create two Cloudflare accounts: one serves traffic, one holds backups and OpenTofu state.
 2. Create a Hetzner project for production only.
@@ -306,9 +307,9 @@ Do these steps once per platform. `scripts/pin-slipway.sh` and `scripts/check-pi
 18. Copy `infra/envs/prod/`, `templates/infra-repo/.github/` and `scripts/refresh-cloudflare-ips.sh` into the infra repo. Commit `infra/envs/prod/.terraform.lock.hcl` with them. The workflow never changes that file, and it stops when the file is missing. After you change a provider version, run `tofu init -upgrade -backend=false`, then `tofu providers lock -platform=linux_amd64`, and commit the file.
 19. In the copied `main.tf`, change each module `source = "../../modules/<name>"` to `source = "git::https://github.com/<owner>/slipway.git//infra/modules/<name>?ref=<full-sha>"`.
 20. Copy `backend.hcl.example`, `terraform.tfvars.example` and `apps.auto.tfvars.json.example` to the same names without `.example`. Fill in every `<...>` value.
-21. In the infra repo, run `scripts/pin-slipway.sh --write <tag or SHA>` from a Slipway checkout. Pass the infra repo folder as the last argument.
+21. From a Slipway checkout, preview the pin with `scripts/pin-slipway.sh --repo <owner>/<slipway-repo> <full-sha> <infra repo>`. Read the diff. Then run the same command with `--write`.
 22. For the first apply only, set `overwrite_existing_tailnet_policy = true`. Merge to `main`. The infra workflow applies. Set it back to `false`.
-23. In Cloudflare, create an Origin CA certificate for your zone. Keep the certificate and key for each app's Infisical project. All apps on the zone then share one TLS key. To avoid that, make one certificate per app host instead. See [docs/design.md](docs/design.md#apps-on-one-zone-share-one-tls-key).
+23. In Cloudflare, create one Origin CA certificate per app host (recommended), or one certificate for your zone. One certificate per host keeps each app's TLS key separate. A shared zone certificate exposes every app's origin TLS if one app leaks. Keep the certificate and key for each app's Infisical project. See [docs/design.md](docs/design.md#apps-on-one-zone-share-one-tls-key).
 24. In Infisical, create the project `slipway-platform` with the environment `prod`. At `/`, add `POSTGRES_PASSWORD` (`openssl rand -hex 32`), `OTEL_BACKEND_USER` and `OTEL_BACKEND_TOKEN`. Add no machine identity to it. Only people read it.
 25. Copy `templates/platform/` into the infra repo as `platform/`. Replace `<owner>`. Set `OTEL_BACKEND_ENDPOINT`. For each server, copy `config/deploy.prod-1.yml` to `config/deploy.<server>.yml` and set the host. If the server has less than 16 GB of memory, change the Postgres settings and limits as the table in [docs/design.md](docs/design.md#how-many-apps-fit-on-one-server) shows.
 26. For each server, from `platform/` on a machine on the tailnet, boot the shared Postgres and the collector:
@@ -323,13 +324,13 @@ Infisical Free allows 5 identities, and human users count. Slipway needs 2 for t
 
 ## Adopt Slipway in a new service
 
-Do these steps for each new app, in its own repo. The repo needs its own workflow with the name `ci` that runs on each push to the default branch. The templates ship none, because only you know the tests of your app. The deploy waits for it. The app must already serve `GET /up` and `GET /version.json` and accept `ARG GIT_SHA` in its Dockerfile. The image must have a command that applies every pending migration and exits. The pre-deploy hook runs it as the owner role.
+Do these steps for each new app, in its own repo. The workflows and trust rules assume the default branch is `main`. The repo needs its own workflow with the name `ci` that runs on each push to `main`. The templates ship none, because only you know the tests of your app. The deploy waits for it. The app must already serve `GET /up` and `GET /version.json` and accept `ARG GIT_SHA` in its Dockerfile. The image must have a command that applies every pending migration and exits. The pre-deploy hook runs it as the owner role.
 
 On the server, the app must not migrate at start. Its role `<db>_app` has no DDL rights. A start that runs DDL stops with `permission denied for schema public`, and the deploy fails after about two minutes. Only a deploy runs the pre-deploy hook. `kamal app boot` does not, so a restore ends with a deploy too.
 
 The CI smoke test runs no hook. It starts the image as a superuser on an empty database, with only `DATABASE_URL` and `PORT` set. If your `/up` needs the schema, the start command may apply pending migrations there. When nothing is pending, it must run no DDL, not even `CREATE TABLE IF NOT EXISTS`.
 
-`scripts/new-app.sh` does steps 1 to 4, 14 and 15, and prints the entry for step 5. Run it from a Slipway checkout at the commit that you pin. It needs bash 4 or newer, `gh`, `jq` and `patch`. `--help` lists the flags. It is a dry run until you pass `--write`. It ends with the steps that are left.
+`scripts/new-app.sh` does steps 1 to 4, 14 and 15, and prints the entry for step 5. Run it from a Slipway checkout at the commit that you pin. It needs bash 4 or newer, `gh`, `jq` and `patch`. `--help` lists the flags. It is a dry run until you pass `--write`. It checks the repo's OIDC subject prefix with `gh`, stops if the repo still uses the old subject without IDs, and warns if `gh` cannot read the prefix or if the default branch is not `main`. It ends with the steps that are left.
 
 1. Copy `templates/service/.github/`, `templates/service/config/deploy.yml`, `templates/service/.kamal/secrets` and `templates/service/.kamal/hooks/pre-deploy` into the service repo. Keep the hook executable.
 2. Replace every `<...>` value in those files. Use a `service` name that no other app on the server uses. Write it as plain text, and give the `app` input of each workflow the same name. Set `MIGRATIONS_TABLE` and `MIGRATIONS_COLUMN` for your migration tool. The template lists common tools. Set `migrate_command` in the hook.
@@ -353,15 +354,15 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
 11. Create the identity `<app>-drill` with the same subject and the claim `job_workflow_ref` set to `OWNER/slipway/.github/workflows/restore-drill.yml@*`. Add it to the project `<app>-drill` with the role Viewer, and to no other project.
 12. In Healthchecks.io, create two checks: a daily backup check and a monthly drill check. Put their ping URLs in step 8. Check that each one has an integration that alerts you. A check made through the API has none unless you set `channels`. The free plan holds 20 checks, which is enough for 8 apps next to a self-hosted Infisical and the drift check. See [What it costs](docs/design.md#what-it-costs).
 13. In the service repo, set the GitHub variables `TS_CLIENT_ID` and `TS_AUDIENCE` (from step 5), `INFISICAL_IDENTITY_ID`, `INFISICAL_PROJECT`, `INFISICAL_DRILL_IDENTITY_ID` and `INFISICAL_DRILL_PROJECT`. The two `PROJECT` variables take the slugs of steps 8 and 9. With a self-hosted Infisical, also set a seventh, `INFISICAL_API_URL`, to `https://<server>.<tailnet>.ts.net`. Without it, the workflows ask Infisical Cloud. Add no Actions secrets.
-14. From a Slipway checkout, run `scripts/pin-slipway.sh <tag or SHA> <service repo>`. Read the diff. A SHA must be a commit on the default branch of the Slipway repo. `--allow-unmerged` skips that check. Use it only for a commit that you reviewed.
+14. From a Slipway checkout, run `scripts/pin-slipway.sh --repo <owner>/<slipway-repo> <full-sha> <service repo>`. Read the diff. A SHA must be a commit on the default branch of the Slipway repo. `--allow-unmerged` skips that check. Use it only for a commit that you reviewed.
 15. Run it again with `--write`.
-16. From a Slipway checkout, on a machine on the tailnet, make the app's database and roles on the server's shared Postgres. The script reads the three URLs and sends the SQL on stdin. It sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app` only. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. A second run changes only the passwords, the two timeouts and the connection limit. Pass the same flags on every run, because each run sets all three.
+16. From a Slipway checkout, on a machine on the tailnet, make the app's database and roles on the server's shared Postgres. The script reads the three URLs and sends the SQL on stdin. It sets a `statement_timeout` of 60 seconds and an `idle_in_transaction_session_timeout` of 5 minutes on `<db>_app` only. Change them with `--statement-timeout` and `--idle-in-transaction-timeout`. A second run reasserts all role attributes, grants and default privileges, and updates the passwords, the two timeouts and the connection limit. Pass the same flags on every run, because each run sets both timeouts and the connection limit.
 
     ```sh
     DOCKER_HOST=ssh://deploy@<server> infisical run --env=prod --projectId=<id of project <app>> -- scripts/app-database.sh <app>
     ```
 
-17. From the service repo, boot the backup accessory once with Kamal 2.13.0. Kamal logs in to GHCR on the server before each boot, so it needs a token with `read:packages`. Log out after the boot, so that no long-lived token stays on the server. If the app comes back after a retirement, do not boot. Follow [docs/retire-an-app.md](docs/retire-an-app.md#bring-an-app-back-under-the-same-name).
+17. From the service repo, boot the backup accessory once with the pinned Kamal version in `kamal/Gemfile.lock`. Kamal logs in to GHCR on the server before each boot, so it needs a token with `read:packages`. Log out after the boot, so that no long-lived token stays on the server. If the app comes back after a retirement, do not boot. Follow [docs/retire-an-app.md](docs/retire-an-app.md#bring-an-app-back-under-the-same-name).
 
     ```sh
     gh auth refresh -s read:packages
@@ -385,7 +386,7 @@ The CI smoke test runs no hook. It starts the image as a superuser on an empty d
 - Rotate a secret: [docs/secret-rotation.md](docs/secret-rotation.md).
 - Run a backup by hand: `docker exec -e BACKUP_JITTER_SECONDS=0 <app>-backup /backup.sh`. Without the setting, the run first waits for the nightly start delay of that app, up to 30 minutes.
 - Upgrade the shared Postgres to a new minor: change the digest in `platform/config/deploy.yml`, then `kamal accessory reboot db -d <server>`. Every app on that server loses its database for the restart. Pick a quiet hour.
-- Upgrade Slipway: read [CHANGELOG.md](CHANGELOG.md), then run `scripts/pin-slipway.sh` with the new tag. It does not update the files that you copied. It moves every pin, checks that the backup image exists and, when `gh` is installed and signed in, verifies its provenance.
+- Upgrade Slipway: read [CHANGELOG.md](CHANGELOG.md), then run `scripts/pin-slipway.sh --repo <owner>/<slipway-repo> <full-sha> <repo>` to preview the diff. Run it again with `--write` to apply. It does not update the files that you copied. It moves every pin and checks that the backup image exists. When `gh` is installed, it verifies the backup image provenance and stops if `gh` is not signed in or verification fails.
 - After a Kamal upgrade: run `kamal proxy reboot` once per server.
 
 <details>
@@ -415,7 +416,7 @@ flowchart TD
 
 Built and tested with local stand-ins. Not yet run on real accounts.
 
-Limits: `replace_server` needs no pull request first. No input lets a run delete a backup bucket, weaken its lock, delete a volume, rename a server or change its `public_net`, `iso` or `rescue`. A tainted server that is locked needs a [state change by hand](docs/host-replacement.md#a-tainted-server). The guard sees one plan only. It cannot see a change by hand or a laptop apply.
+Limits: `replace_server` needs no pull request first. No input lets a run delete a backup bucket, weaken its lock, delete a volume, rename a server or change its `public_net`, `iso` or `rescue`. A tainted server that is locked needs a [state change by hand](docs/host-replacement.md#a-tainted-server). The guard sees one plan only. It cannot see a change by hand, a laptop apply or the rules of a lock that an earlier plan forgot.
 
 </details>
 
@@ -466,7 +467,7 @@ Limits: the drill never touches `platform-db`, and it proves the newest dump onl
 - Multi-line PEM values through `.kamal/secrets`.
 - The backup container name `<app>-backup` that the drill and the rollback use.
 - The OpenTofu S3 lockfile on R2.
-- Healthchecks.io and UptimeRobot traffic through the Cloudflare-only firewall.
+- Outbound Healthchecks.io pings from the server and CI, and inbound UptimeRobot checks through Cloudflare and the firewall.
 - `actions/attest` and `gh attestation verify` on a real deploy, including the `job.workflow_*` values in `toJSON(job)` inside a reusable workflow.
 - The registry lookup of the deploy workflow on GHCR, most of all its answer for a package that does not exist yet. `tests/deploy-image.sh` uses a local registry.
 - The reuse of a verified image in a second run of the same commit.
