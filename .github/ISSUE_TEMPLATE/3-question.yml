@@ -1,0 +1,23 @@
+name: Question
+description: Something in the docs is not clear
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Found a security problem? Do not write it here. [Report it in private](https://github.com/serhii12/slipway/security/advisories/new).
+
+        Never paste secrets, API tokens, state files, account IDs, or production logs. Everyone can read this issue.
+
+  - type: textarea
+    id: question
+    attributes:
+      label: What do you want to know?
+    validations:
+      required: true
+
+  - type: textarea
+    id: looked
+    attributes:
+      label: Where did you look?
+      description: Name the doc file or section so we can make it clearer.

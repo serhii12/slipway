@@ -1,0 +1,45 @@
+name: Idea
+description: Propose a change to the kit
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Open an issue before changing a workflow input, a module variable, or the backup format. Never paste secrets, state files, account IDs, or production logs.
+
+  - type: dropdown
+    id: part
+    attributes:
+      label: Part of the kit
+      options:
+        - Reusable workflows (.github/workflows/)
+        - OpenTofu modules or example env (infra/)
+        - Templates (templates/)
+        - Backup image (images/backup/)
+        - Scripts (scripts/)
+        - Agent skills (skills/)
+        - Docs (README.md or docs/)
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem do you want to solve?
+      description: Describe what gets in your way today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: change
+    attributes:
+      label: Proposed change
+      description: Say whether this changes a workflow input, a module variable, or the backup format.
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Who else does it affect?
+      description: Say what existing service repos or infra repos would have to change when they move their pin.

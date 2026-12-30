@@ -193,7 +193,7 @@ Five read-only skills live under `skills/`:
 
 ## Contributing, security, and license
 
-Found a bug or have an idea? [Open an issue](https://github.com/serhii12/slipway/issues/new/choose). Pull requests are for collaborators only for now. Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing the kit, and read [CHANGELOG.md](CHANGELOG.md) before moving a pin.
+Found a bug or have an idea? [Open an issue](https://github.com/serhii12/slipway/issues/new/choose). Pull requests are for collaborators only for now. Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing the kit, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community rules, and [CHANGELOG.md](CHANGELOG.md) before moving a pin.
 
 Found a security problem? Do not open a public issue. Follow [SECURITY.md](SECURITY.md).
 
