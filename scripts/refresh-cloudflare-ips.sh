@@ -13,17 +13,24 @@ if [ "${1:-}" = "--check" ]; then
 fi
 file="${1:-infra/envs/prod/cloudflare-ips.auto.tfvars.json}"
 
-fetch() {
-  curl -fsS -m 20 --retry 3 "https://www.cloudflare.com/$1/" | grep -v '^$'
+# A proxy or an error page can answer with status 200 and any text. An empty or
+# wrong list would close the web ports for every visitor. A shorter one passes,
+# because a person reads that diff. infra.yml has the same patterns, because an
+# infra repo runs that workflow without this file.
+ipv4='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$'
+ipv6='^(([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|([0-9a-f]{1,4}(:[0-9a-f]{1,4}){0,6})?::([0-9a-f]{1,4}(:[0-9a-f]{1,4}){0,6})?)/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$'
+fetch() { # fetch LIST PATTERN
+  local text
+  if ! text="$(curl -fsS -m 20 --retry 3 "https://www.cloudflare.com/$1/")" \
+    || ! text="$(grep '[^[:space:]]' <<<"$text")" || grep -qviE "$2" <<<"$text"; then
+    echo "Cloudflare's list $1 failed to download, is empty or has a line that is not an IP range of its kind. Nothing written." >&2
+    exit 1
+  fi
+  printf '%s\n' "$text"
 }
 
-v4="$(fetch ips-v4)"
-v6="$(fetch ips-v6)"
-# An empty list would close the web ports for every visitor.
-if [ -z "$v4" ] || [ -z "$v6" ]; then
-  echo "Cloudflare returned an empty IP list. Nothing written." >&2
-  exit 1
-fi
+v4="$(fetch ips-v4 "$ipv4")"
+v6="$(fetch ips-v6 "$ipv6")"
 
 new="$(jq -n --arg v4 "$v4" --arg v6 "$v6" \
   '{cloudflare_ips: {ipv4: ($v4 | split("\n")), ipv6: ($v6 | split("\n"))}}')"

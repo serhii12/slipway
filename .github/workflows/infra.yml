@@ -321,10 +321,20 @@ jobs:
           }
           v4="$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v4/)" || refuse ips-v4
           v6="$(curl -fsS -m 20 --retry 3 https://www.cloudflare.com/ips-v6/)" || refuse ips-v6
-          [[ "$v4" == *[![:space:]]* ]] || refuse ips-v4
-          [[ "$v6" == *[![:space:]]* ]] || refuse ips-v6
+          v4="$(grep '[^[:space:]]' <<<"$v4")" || refuse ips-v4
+          v6="$(grep '[^[:space:]]' <<<"$v6")" || refuse ips-v6
+          # An error page with status 200 would look like a changed list, and the
+          # advice below would send someone to refresh from it.
+          ipv4='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$'
+          ipv6='^(([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|([0-9a-f]{1,4}(:[0-9a-f]{1,4}){0,6})?::([0-9a-f]{1,4}(:[0-9a-f]{1,4}){0,6})?)/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$'
+          malformed() {
+            echo "::error::Cloudflare's list $1 has a line that is not an IP range of its kind. Nothing was compared."
+            exit 1
+          }
+          if grep -qviE "$ipv4" <<<"$v4"; then malformed ips-v4; fi
+          if grep -qviE "$ipv6" <<<"$v6"; then malformed ips-v6; fi
           want="$(jq -nS --arg v4 "$v4" --arg v6 "$v6" \
-            'def list: split("\n") | map(select(. != "")); {cloudflare_ips: {ipv4: ($v4 | list), ipv6: ($v6 | list)}}')"
+            '{cloudflare_ips: {ipv4: ($v4 | split("\n")), ipv6: ($v6 | split("\n"))}}')"
           if [ "$want" != "$(jq -S . cloudflare-ips.auto.tfvars.json)" ]; then
             echo "::error::Cloudflare IP ranges changed. Run scripts/refresh-cloudflare-ips.sh and open a pull request."
             exit 1
