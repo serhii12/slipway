@@ -37,16 +37,46 @@ sub markdown {
   my $text = do { local $/; <$in> } // "";
   $text =~ s/\r\n/\n/g;
   $text =~ s/\A(---\n.*?\n---\n)/blank($1)/se;
-  my ($fence, @lines) = ("");
+  # Four spaces make a code block only where no paragraph goes on, and inside a
+  # list they count from the text of the item. So @items holds those columns.
+  my ($fence, $comment, $paragraph, @items, @lines) = ("", 0, 0);
   for my $line (split /\n/, $text, -1) {
+    my ($space) = $line =~ /^([ \t]*)/;
+    1 while $space =~ s/^( *)\t/$1 . " " x (4 - length($1) % 4)/e;
+    my $column = length $space;
     if ($fence) {
       my $mark = quotemeta substr $fence, 0, 1;
       my $length = length $fence;
       $fence = "" if $line =~ /^[\s>]*(?:$mark){$length,}\s*$/;
       $line = "";
-    } elsif ($line =~ /^[\s>]*(?:[-*+]\s+|\d+[.)]\s+)*(`{3,}(?=[^`]*$)|~{3,})/) {
-      $fence = $1;
-      $line = "";
+    } elsif ($comment) {
+      $comment = 0 if $line =~ /-->/;
+    } elsif ($line !~ /\S/) {
+      $paragraph = 0;
+    } else {
+      my $rule = $line =~ /^\s*([-*_])(?:\s*\1){2,}\s*$/;
+      my $block = $rule || $line =~ /^\s*(?:\#{1,6}\s|>|[-*+]\s|\d{1,9}[.)]\s|`{3}|~{3})/;
+      pop @items while @items && $column < $items[-1] && ($block || !$paragraph);
+      my $limit = 4 + (@items ? $items[-1] : 0);
+      if (!$paragraph && $column >= $limit) {
+        $line = "";
+      } else {
+        my $rest = $line;
+        while (!$rule && $column < $limit && $rest =~ s/^(\s*(?:[-*+]|\d{1,9}[.)]))(\s+|$)//) {
+          my ($marker, $gap) = ($1, $2);
+          $marker =~ s/^\s+//;
+          # Five spaces or more after the marker start a code block in the item.
+          push @items, $column + length($marker) + (length $gap > 4 || $gap eq "" ? 1 : length $gap);
+          $column += length($marker) + length $gap;
+          $limit = 4 + $items[-1];
+        }
+        $paragraph = !$rule && $rest =~ /\S/ && $rest !~ /^\s*\#{1,6}\s/;
+        $comment = 1 if $rest =~ /^\s*<!--(?!.*-->)/;
+        if ($line =~ /^[\s>]*(?:[-*+]\s+|\d+[.)]\s+)*(`{3,}(?=[^`]*$)|~{3,})/) {
+          ($fence, $paragraph) = ($1, 0);
+          $line = "";
+        }
+      }
     }
     push @lines, $line;
   }
@@ -55,6 +85,37 @@ sub markdown {
   # in a heading. slug() drops it.
   $text =~ s/(<!--.*?-->)/"\1" . blank($1)/gse;
   return $text;
+}
+
+# Only names that a heading or a path may hold. Another one stays as it is, so
+# its link fails, and nobody misses it.
+my %entity = (amp => "&", lt => "<", gt => ">", quot => '"', apos => "'", nbsp => "\x{a0}",
+  copy => "\x{a9}", reg => "\x{ae}", trade => "\x{2122}", hellip => "\x{2026}", ndash => "\x{2013}",
+  mdash => "\x{2014}", larr => "\x{2190}", rarr => "\x{2192}", times => "\x{d7}", middot => "\x{b7}");
+sub entity {
+  my ($name) = @_;
+  return chr hex $1 if $name =~ /^\#x([0-9a-f]{1,6})$/i;
+  return chr $1 if $name =~ /^\#(\d{1,7})$/;
+  return $entity{$name} // "&$name;";
+}
+# Markdown reads a backslash and an entity in one pass, so \&amp; stays &amp;.
+sub unescape { my $text = shift; $text =~ s/\\([[:punct:]])|&(\#?\w+);/$1 \/\/ entity($2)/gea; $text }
+
+# Every attribute of every tag, as [offset, name, value]. A quoted value can hold
+# a > or the name of another attribute, so this reads each tag from its start.
+sub attributes {
+  my ($text) = @_;
+  my @found;
+  while ($text =~ /<[a-z][\w-]*(?=[\s\/>])((?:"(?:(?!\n[ \t]*\n)[^"])*"|'(?:(?!\n[ \t]*\n)[^'])*'|[^"'>])*)>/gi) {
+    my ($start, $inside) = ($-[1], $1);
+    while ($inside =~ /([^\s"'>\/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g) {
+      my ($at, $name, $value) = ($-[0], lc $1, $2 // $3 // $4);
+      $value =~ s/&(\#?\w+);/entity($1)/ge;
+      $value =~ s/^\s+|\s+$//g;
+      push @found, [$start + $at, $name, $value];
+    }
+  }
+  return @found;
 }
 
 my $code = qr/(?<![`\\])(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\g{-2}(?!`)/s;
@@ -72,6 +133,8 @@ sub slug {
   $text =~ s/\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])/$1/g;
   $text =~ s/<[^>]*>//g;
   $text =~ s/(?<![\p{L}\p{N}_])(_{1,2})(?=\S)(.+?)(?<=\S)\1(?![\p{L}\p{N}_])/$2/g;
+  # After the tags go, because &lt;app&gt; is text. Code shows an entity as it is.
+  $text =~ s/&(\#?\w+);/entity($1)/ge;
   $text =~ s/\0(\d+)\0/$code[$1]/g;
   $text = lc $text;
   $text =~ s/[^\p{L}\p{M}\p{N}\p{Pc}\- ]//g;
@@ -96,16 +159,21 @@ sub anchors {
   }
   $text =~ s/$code/blank($&)/ge;
   # GitHub makes these ids lowercase. A link finds them in either case.
-  $seen{$1} = $seen{lc $1} = 1 while $text =~ /<[a-z][^>]*\s(?:id|name)="([^"]+)"/gi;
+  for (attributes($text)) {
+    my (undef, $name, $value) = @$_;
+    $seen{$value} = $seen{lc $value} = 1 if $name =~ /^(?:id|name)$/ && $value ne "";
+  }
   return $anchors{$path} = \%seen;
 }
 
 my ($links, $bad) = (0, 0);
 sub check {
   my ($path, $line, $target) = @_;
-  return if $target eq "" || $target =~ m{^(?:[a-z][a-z0-9+.-]*:|//)}i;
+  return if $target =~ m{^(?:[a-z][a-z0-9+.-]*:|//)}i;
   $links++;
   my $error = sub { print "$path:$line links to $target. $_[0]\n"; $bad = 1; };
+  # CommonMark still makes a link of [text](), and it leads back to its own page.
+  return $error->("The target is empty.") if $target eq "";
   my ($to, $anchor) = $target =~ /^([^#]*)(?:#(.*))?$/s;
   $to =~ s/\?.*//s;
   for ($to, $anchor) {
@@ -124,6 +192,7 @@ sub check {
     }
     $found = join "/", @parts;
     return $error->("Git tracks no such file or folder.") unless $file{$found} || $dir{$found};
+    return $error->("That is a file, so no slash belongs after it.") if $to =~ m{/\z} && !$dir{$found};
   }
   return if !defined $anchor || $anchor eq "";
   if ($found !~ /\.md$/) {
@@ -139,14 +208,26 @@ die "docs-links: git tracks no Markdown file here.\n" unless @docs;
 for my $path (@docs) {
   my $text = markdown($path);
   $text =~ s/$code/blank($&)/ge;
+  my @targets;
   while ($text =~ m{
       \]\(\s*(?:<([^>\n]*)>|((?:[^\s()\\]|\\.|\((?:[^\s()]*)\))*))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)
-    | ^[ ]{0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]*)>|(\S+))
-    | <[a-z][^>]*?\s(?:href|src|srcset)="([^"\s]*)
-  }gmxi) {
-    my $target = $1 // $2 // $3 // $4 // $5;
-    my $line = 1 + (substr($text, 0, $-[0]) =~ tr/\n//);
-    check($path, $line, $target);
+    | ^[ ]{0,3}\[[^\]\n]+\]:[ \t]*(?:\n[ \t]*)?(?:<([^>\n]*)>|(\S+))
+  }gmx) {
+    push @targets, [$-[0], unescape($1 // $2 // $3 // $4)];
+  }
+  for (attributes($text)) {
+    my ($at, $name, $value) = @$_;
+    if ($name eq "srcset" && $value ne "") {
+      # A comma inside a URL belongs to it. Only one at its end or after a size
+      # starts the next URL.
+      push @targets, [$at, $1] while $value =~ /\G[\s,]*([^\s,](?:\S*[^\s,])?)(?:\s+[^,]*)?(?:,|$)/g;
+    } elsif ($name =~ /^(?:href|src|srcset)$/) {
+      push @targets, [$at, $value];
+    }
+  }
+  for (sort { $a->[0] <=> $b->[0] } @targets) {
+    my ($at, $target) = @$_;
+    check($path, 1 + (substr($text, 0, $at) =~ tr/\n//), $target);
   }
 }
 printf "%d relative links in %d files checked.\n", $links, scalar @docs unless $bad;
@@ -162,6 +243,8 @@ mkdir -p "$WORK/repo/docs"
 cd "$WORK/repo"
 git init -q .
 echo x >"docs/a file.txt"
+echo x >"docs/a(1).txt"
+echo x >docs/my_file.txt
 cat >docs/other.md <<'MD'
 ---
 name: not a heading
@@ -177,6 +260,9 @@ Under
 ## Über uns
 ## Logo ![x](x.txt)
 ## Note <!-- why -->
+## Fish &amp; Chips
+## `a&amp;b`
+<a name='single'></a>
 ```md
 ## In a block
 ```
@@ -195,6 +281,21 @@ cat >README.md <<'MD'
    [block](none.md)
    ```
 [r]: docs/other.md#same
+[u]:
+  docs/other.md
+[v](docs/my\_file.txt) [w](docs/a\(1\).txt) [x](docs/other.md#fish--chips) [y](docs/other.md#single)
+[z](docs/other.md#aampb) <img src='docs/other.md' alt="a > b, src='none.md'">
+<img srcset="docs/other.md 1x, docs/a%20file.txt 2x,docs/my_file.txt">
+
+    [indented code](none.md)
+
+- A list
+
+      [indented code in a list](none.md)
+
+After the list.
+
+    [indented code](none.md)
 MD
 git add -A
 check . >"$WORK/out" || { cat "$WORK/out" >&2; fail "refused good links"; }
@@ -219,9 +320,33 @@ broken '[a](docs/other.md#Same)' 'no such heading'
 broken '[a](docs/other.md#in-a-block)' 'no such heading'
 broken '[a](docs/other.md#name-not-a-heading)' 'no such heading'
 broken '[a](docs#top)' 'Only a Markdown file'
+broken "<a href='none.md'>a</a>" 'no such file'
+broken '<a href=none.md>a</a>' 'no such file'
+broken '<a title="a > b" href="none.md">a</a>' 'no such file'
+broken '<img src="docs/other.md" srcset="none.svg">' 'links to none.svg'
+broken '<img srcset="docs/other.md 1x, none.svg 2x">' 'links to none.svg'
+broken '<source srcset=" none.svg">' 'links to none.svg'
+broken '<a href="">a</a>' 'The target is empty'
+broken '[a]()' 'The target is empty'
+broken '[a](<>)' 'The target is empty'
+broken '[a](docs/other.md/)' 'no slash belongs after it'
+broken $'[a]:\n  none.md' 'no such file'
+broken '[a](docs/other.md#a--b)' 'no such heading'
+# Each of these looks like indented code, and GitHub makes a link of it.
+broken_at() { # broken_at LINE TEXT
+  printf '# Top\n\n%s\n' "$2" >README.md
+  if check . >"$WORK/out"; then fail "accepted $2"; fi
+  grep -qF "README.md:$1 links to none.md" "$WORK/out" || { cat "$WORK/out" >&2; fail "gave the wrong place for $2"; }
+}
+broken_at 4 $'A paragraph\n    [a](none.md)'
+broken_at 5 $'- A list\n\n    [a](none.md)'
+broken_at 5 $'10. A list\n\n       [a](none.md)'
+broken_at 7 $'- A list\n  - A second one\n\n    [b](docs/other.md)\n      [a](none.md)'
+broken_at 6 $'- A list\nthat goes on\n\n    [a](none.md)'
+broken_at 6 $'<!--\n\n    -->\n[a](none.md) <!-- b -->'
 touch docs/new.md
 broken '[a](docs/new.md)' 'no such file'
-echo "ok - a missing file, a wrong case and a missing heading fail, with file and line"
+echo "ok - a missing file, a wrong case, a missing heading and an empty target fail, with file and line"
 
 check "$ROOT" || fail "the docs have broken links"
 echo "all docs-links tests passed"
