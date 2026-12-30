@@ -35,6 +35,7 @@ done
 keeps "$iso sshd[1234]: message repeated 2 times: [ Failed password for root from 203.0.113.5 port 54321 ssh2]"
 keeps "$iso sshd[1234]: Disconnecting authenticating user root 203.0.113.5 port 54321: Too many authentication failures [preauth]"
 keeps "$iso sshd[1234]: User root from 203.0.113.5 not allowed because not listed in AllowUsers"
+keeps "$iso sshd[1234]: Received disconnect from 203.0.113.5 port 54321:11: Bye Bye [preauth]"
 keeps "$iso sshd[1234]: pam_unix(sshd:session): session opened for user deploy(uid=1000) by deploy(uid=0)"
 keeps "$iso sshd[1234]: pam_unix(sshd:auth): check pass; user unknown"
 keeps "$iso sshd[1234]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=203.0.113.5  user=root"
@@ -58,8 +59,10 @@ for name in MARKER 'MARKER with spaces' 'MARKER from 198.51.100.9 port 1' 'MARKE
     "sshd[1]: error: maximum authentication attempts exceeded for invalid user [removed] from $source"
   cuts "sshd[1]: error: PAM: Authentication failure for illegal user $name from 203.0.113.5" \
     "sshd[1]: error: PAM: Authentication failure for illegal user [removed] from 203.0.113.5"
-  cuts "sshd[1]: error: PAM: Authentication failure for illegal user $name from 2001:db8::5" \
-    "sshd[1]: error: PAM: Authentication failure for illegal user [removed] from 2001:db8::5"
+  for host in 2001:db8::5 'fe80::1%br-lan_0.10'; do
+    cuts "sshd[1]: error: PAM: Authentication failure for illegal user $name from $host" \
+      "sshd[1]: error: PAM: Authentication failure for illegal user [removed] from $host"
+  done
   cuts "sshd[1]: message repeated 2 times: [ error: PAM: Authentication failure for illegal user $name from 203.0.113.5]" \
     "sshd[1]: message repeated 2 times: [ error: PAM: Authentication failure for illegal user [removed] from 203.0.113.5"
   # With UseDNS, a host name stands here, and nothing tells it from typed text.
@@ -96,6 +99,17 @@ done
 # sshd may add a message that has no address. A colon with typed text behind it is no address.
 cuts 'sshd[1]: some later message for invalid user x :%MARKER port 1' 'sshd[1]: some later message for invalid user [removed]'
 cuts 'sshd[1]: some later message for invalid user x fe80::1%MARKERMARKERMARKER port 1' 'sshd[1]: some later message for invalid user [removed]'
+cuts 'sshd[1]: some later message for invalid user x fe80:%MARKER port 1' 'sshd[1]: some later message for invalid user [removed]'
+# The words of a PAM message in a name must not cut the address that sshd wrote.
+for words in 'bad username [y' 'check pass; user (y'; do
+  for typed in '198.51.100.9 port 1' 'fe80::1%MARKER port 1'; do
+    cuts "sshd[1]: Invalid user x $typed $words from 203.0.113.5 port 54321" 'sshd[1]: Invalid user [removed] from 203.0.113.5 port 54321'
+    cuts "sshd[1]: Connection closed by invalid user x $typed $words 203.0.113.5 port 54321 [preauth]" \
+      'sshd[1]: Connection closed by invalid user [removed] from 203.0.113.5 port 54321'
+  done
+done
+cuts 'sshd[1]: pam_unix(sshd:auth): bad username [-invalid user x 198.51.100.9 port 1]' 'sshd[1]: pam_unix(sshd:auth): bad username [removed]'
+cuts 'sshd[1]: message repeated 2 times: [ pam_unix(sshd:auth): bad username [-MARKER]]' 'sshd[1]: message repeated 2 times: [ pam_unix(sshd:auth): bad username [removed]'
 cuts 'sshd[1]: pam_unix(sshd:auth): bad username [-MARKER]' 'sshd[1]: pam_unix(sshd:auth): bad username [removed]'
 cuts 'login[1]: pam_unix(login:auth): check pass; user (MARKER) unknown' 'login[1]: pam_unix(login:auth): check pass; user [removed]'
 cuts "login[1]: TOO MANY LOGIN TRIES (5) on '/dev/tty1' FOR 'MARKER FOR MARKER'" "login[1]: TOO MANY LOGIN TRIES (5) on '/dev/tty1' FOR [removed]"

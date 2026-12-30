@@ -26,6 +26,7 @@ These limits apply to `/var/log/auth.log` (see the comments in `templates/platfo
 - The file does not name the tailnet user or tag. `tailscaled` writes that line to the journal and `/var/log/syslog`, and the collector reads neither.
 - A refused Tailscale SSH login leaves no line in `/var/log/auth.log`, because Tailscale refuses it before any session starts.
 - User names and IP addresses of logins leave the server and go to your logs backend.
+- sshd also logs text that a client program sends, such as a disconnect message or a version string. The collector does not remove that text. A client can write an address there, so such a line can hold an address that sshd did not write.
 - It is unverified that the Hetzner Ubuntu image writes `/var/log/auth.log`. Without that file, the collector sends no login line and logs no error. Log in once and look for that login in your backend.
 - Root on the server can stop the collector or edit `/var/log/auth.log`. Lines written while the collector is down are not sent on restart.
 
