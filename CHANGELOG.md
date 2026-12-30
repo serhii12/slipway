@@ -37,9 +37,9 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 - The scratch Postgres of the drill has a cap of 512 MB and 1 CPU. Raise `scratch_memory` or `scratch_cpus` if a drill of a large database fails or is slow.
 - A drill waits up to 20 minutes for another drill on the same server, then it fails. Give each app its own hour in `restore-drill.yml`. The lock is a container with the name `slipway-drill-claim` on the server. Move every app on a server to this version, because a drill of an older pin takes no claim.
 - The rollback guard refuses more migrations: `SET NOT NULL`, a new `NOT NULL` column, a new constraint, a unique index, a `CHECK`, `REFERENCES`, `UNIQUE`, `PRIMARY KEY`, `EXCLUDE` or `GENERATED` on a new column, and the same helpers of Rails and Alembic. It allows them on a table that the same migration creates. It needs bash 4 or newer, and perl.
-- Existing setups: narrow the claim `job_workflow_ref` of each Infisical identity `<app>-deploy` to `deploy.yml` and `rollback.yml`, as in [README.md](README.md#adopt-slipway-in-a-new-service), step 10. The docs allowed every Slipway workflow before.
-- Existing setups: add the claim `job_workflow_ref` to the two Tailscale identities `infra-apply` and `infra-plan`, as in [README.md](README.md#set-up-the-platform-once), steps 16 and 17. The docs left it out before.
-- An app must not migrate at start on the server, because `<db>_app` has no DDL rights. See [README.md](README.md#adopt-slipway-in-a-new-service).
+- Existing setups: narrow the claim `job_workflow_ref` of each Infisical identity `<app>-deploy` to `deploy.yml` and `rollback.yml`, as in [docs/add-an-app.md](docs/add-an-app.md), step 10. The docs allowed every Slipway workflow before.
+- Existing setups: add the claim `job_workflow_ref` to the two Tailscale identities `infra-apply` and `infra-plan`, as in [docs/platform-setup.md](docs/platform-setup.md), steps 16 and 17. The docs left it out before.
+- An app must not migrate at start on the server, because `<db>_app` has no DDL rights. See [docs/add-an-app.md](docs/add-an-app.md).
 - Apps that use node-postgres need `?uselibpqcompat=true&sslmode=require` in `DATABASE_URL` and `MIGRATE_DATABASE_URL`.
 
 ### Move an infra repo to this version
@@ -47,7 +47,7 @@ Slipway has no version tags yet. Service repos pin a commit SHA. Read this file 
 Do all of this in one pull request. `scripts/pin-slipway.sh` moves the pins, but it does not update the files that you copied. With the new modules and an old `main.tf`, your servers get locked and you have no setting to unlock them.
 
 1. Finish or revert every open infra change first. The last apply on `main` must be green.
-2. Copy `main.tf`, `variables.tf` and `outputs.tf` from `infra/envs/prod/` again. Keep your own edits. Set each module `source` to the git form, as in the README, platform step 19.
+2. Copy `main.tf`, `variables.tf` and `outputs.tf` from `infra/envs/prod/` again. Keep your own edits. Set each module `source` to the git form, as in [docs/platform-setup.md](docs/platform-setup.md), step 19.
 3. Copy `templates/infra-repo/.github/workflows/infra.yml` again. It has the four server inputs, and it also runs when only the workflow file changes.
 4. Run `scripts/pin-slipway.sh --write <tag or SHA> <infra repo>`.
 5. Commit `.terraform.lock.hcl` next to `main.tf`. If you have none, copy it from `infra/envs/prod/`. If your provider versions differ, run `tofu init -backend=false`, then `tofu providers lock -platform=linux_amd64`, in that folder.
@@ -123,7 +123,7 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 ### Added
 
 - The shared collector reads `/var/log/auth.log` of the server and sends it to the logs backend, through the same redaction as the other logs. To get it, copy `templates/platform/otel/collector.yaml` again and run `kamal accessory reboot otel -d <server>`. User names and IP addresses of logins then leave the server. The file does not name the tailnet user of a Tailscale SSH login. The comment in the template lists the limits.
-- `scripts/new-app.sh` does the file work for a new app: it copies the service templates, fills them in, pins them and prints the entry for `apps.auto.tfvars.json`. It is a dry run until you pass `--write`. See [README.md](README.md#adopt-slipway-in-a-new-service). It never prints the text of a file that exists in the target. `tests/new-app.sh` tests it.
+- `scripts/new-app.sh` does the file work for a new app: it copies the service templates, fills them in, pins them and prints the entry for `apps.auto.tfvars.json`. It is a dry run until you pass `--write`. See [docs/add-an-app.md](docs/add-an-app.md). It never prints the text of a file that exists in the target. `tests/new-app.sh` tests it.
 - `scripts/plan-guard.sh` checks every infra plan before the apply. `tests/plan-guard.sh` tests it. On a pull request, it only warns about a change that one named manual run can apply. It refuses to replace or delete a server that is still locked, a named run without exactly one matching change, a new server without a new tailnet key, and a weaker lock on the same bucket under any resource name.
 - The infra workflow takes `unlock_server`, `resize_server` and `destroy_server` next to `replace_server`.
 - The infra workflow writes `ts_client_ids`, `ts_audiences` and `backup_buckets` to the job summary after each successful apply, as a table and as JSON. It shows no other output. A caller changes nothing. `tests/output-summary.sh` tests it.
@@ -140,4 +140,4 @@ Existing servers keep their old cloud-init. To give one the new log driver, Tail
 - CI runs zizmor on the workflows.
 - `tests/app-database.sh` tests the name, URL and flag checks of `scripts/app-database.sh` without Docker.
 - The service template explains when `max(MIGRATIONS_COLUMN)` gives a wrong answer.
-- [README.md](README.md#what-works-today) shows what works today, what is not possible and what is out of scope, with four diagrams.
+- [docs/status.md](docs/status.md) shows what works today, what is not possible and what is out of scope, with four diagrams across the docs.

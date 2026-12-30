@@ -10,7 +10,7 @@ Report it through GitHub private vulnerability reporting:
 
 Do not open a public issue for a vulnerability. GitHub explains the form in [Privately reporting a security vulnerability](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability).
 
-You get a first answer within 7 days. A fix for a confirmed issue ships as a new commit and a release note.
+You get a first answer within 7 days. A fix for a confirmed issue ships as a new commit on `main` and a `CHANGELOG.md` entry. No release tags exist yet.
 
 ## Scope
 
@@ -24,9 +24,9 @@ Service repos pin a commit of `main`, so `main` is what an attacker would aim fo
 
 - Only collaborators can open a pull request.
 - `main` takes changes through a pull request only. The CI checks must pass, the branch must be up to date and every commit must be signed. Nobody can force-push or delete it, and no one bypasses the rules.
-- Release tags `v*` cannot move or be deleted. Releases are immutable.
+- If release tags `v*` are used, rules prevent moving or deleting them and keep releases immutable. No release tags exist yet.
 - Workflows of a pull request from a fork wait for approval.
-- Actions run only when pinned to a full commit SHA, and only GitHub's own actions plus the two that CI names.
+- GitHub repo settings allow actions only when pinned to a full commit SHA, and only GitHub's own actions plus `opentofu/setup-opentofu` (in `ci.yml`) and `ossf/scorecard-action` (in `scorecard.yml`).
 - The workflow token is read-only by default.
 - Secret scanning with push protection, Dependabot alerts, CodeQL and OpenSSF Scorecard are on.
 - Dependabot waits 7 days before it proposes a new release. Nothing merges by itself.

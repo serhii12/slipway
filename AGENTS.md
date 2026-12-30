@@ -12,6 +12,13 @@ Slipway is a shared deploy kit. Service repos call its reusable workflows by ful
 
 Stop and ask the owner before a deploy, a rollback, a restore, a reboot, a payment, a data delete or a change to a live account. The skills in `skills/` are read-only.
 
+## Secrets
+
+- Never run `infisical`, `env` or `printenv`.
+- Never read `.tfvars`, `backend.hcl`, OpenTofu state files or any secret value.
+- Never ask the owner to paste a secret value in chat.
+- Never print or echo a secret value in logs, diffs or reports.
+
 ## Rules for changes
 
 - Pin every third-party action to a full commit SHA with a version comment. Resolve the SHA with `git ls-remote`.
