@@ -18,14 +18,14 @@ Nothing in this kit has run on real accounts yet. No live alert has reached a hu
 
 ## Alert rules to create in your telemetry backend
 
-`platform-otel` ships host metrics, Docker container stats, container logs, app traces and metrics, and collector self-metrics to your telemetry backend. The collector also reads `/var/log/auth.log` from the server through the `/hostfs` mount (`file_log/auth`, `start_at: end`). It sends lines of login, sudo and account programs only. It removes sudo commands, sudo variables and user names that sshd calls invalid. Then the lines go through the same redaction pipeline to your logs backend.
+`platform-otel` ships host metrics, Docker container stats, container logs, app traces and metrics, and collector self-metrics to your telemetry backend. The collector also reads `/var/log/auth.log` from the server through the `/hostfs` mount (`file_log/auth`, `start_at: end`). It sends lines of login, sudo and account programs only. It removes the command, variables and folders of a sudo or pkexec call, all text after a user name that sshd calls invalid except the source address and port, and the user name of a failed console login. Then the lines go through the same redaction pipeline to your logs backend.
 
 These limits apply to `/var/log/auth.log` (see the comments in `templates/platform/otel/collector.yaml`):
 
 - A Tailscale SSH session shows up as a `login` or `su` line. Only a root shell also shows the tailnet IP.
 - The file does not name the tailnet user or tag. `tailscaled` writes that line to the journal and `/var/log/syslog`, and the collector reads neither.
 - A refused Tailscale SSH login leaves no line in `/var/log/auth.log`, because Tailscale refuses it before any session starts.
-- User names and IP addresses of logins leave the server and go to your logs backend. So does the working folder of a sudo call.
+- User names and IP addresses of logins leave the server and go to your logs backend.
 - It is unverified that the Hetzner Ubuntu image writes `/var/log/auth.log`. Without that file, the collector sends no login line and logs no error. Log in once and look for that login in your backend.
 - Root on the server can stop the collector or edit `/var/log/auth.log`. Lines written while the collector is down are not sent on restart.
 

@@ -44,7 +44,7 @@ Run every check that matches what you changed. [AGENTS.md](AGENTS.md) lists the 
 | Shell scripts or hooks | `shellcheck scripts/*.sh tests/*.sh images/backup/*.sh infra/modules/*/tests/*.sh tests/e2e/*.sh tests/e2e/gh templates/platform/postgres/*.sh templates/service/.kamal/hooks/pre-deploy` |
 | `images/backup/Dockerfile` or backup scripts | `hadolint images/backup/Dockerfile`, `scripts/check-pins.sh`, `docker build -t slipway-backup:test images/backup && BACKUP_IMAGE=slipway-backup:test tests/backup-restore.sh` |
 | `infra/` modules or example env | `tofu fmt -check -recursive infra`, `tofu init -backend=false && tofu validate && tofu test` in each folder, and `infra/modules/r2-backups/tests/retire.sh` |
-| `templates/platform/otel/collector.yaml` | The pinned `otelcol-contrib validate` Docker command in `.github/workflows/ci.yml` |
+| `templates/platform/otel/collector.yaml` | The pinned `otelcol-contrib validate` Docker command in `.github/workflows/ci.yml`, and `tests/collector-auth-log.sh` |
 | The Cloudflare IP check in `.github/workflows/infra.yml` or `scripts/refresh-cloudflare-ips.sh` | `tests/cloudflare-ips.sh` |
 | `scripts/plan-guard.sh` or `scripts/output-summary.sh` | `tests/plan-guard.sh` and `tests/output-summary.sh` |
 | `scripts/pin-slipway.sh` or `scripts/new-app.sh` | `tests/pin-slipway.sh` and `tests/new-app.sh` |
